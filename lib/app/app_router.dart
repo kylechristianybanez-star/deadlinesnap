@@ -4,8 +4,11 @@ import 'package:go_router/go_router.dart';
 import '../core/theme/app_colors.dart';
 import '../features/academic/academic_extras_screens.dart';
 import '../features/academic/tasks_screen.dart';
+import '../features/calculator/calculator_screens.dart';
+import '../features/finance/finance_screens.dart';
 import '../features/home/home_dashboard_screen.dart';
 import '../features/learning/learning_screens.dart';
+import '../features/savings/savings_screen.dart';
 import '../features/schedule/schedule_screens.dart';
 import '../features/startup/not_found_screen.dart';
 import '../features/startup/startup_flow.dart';
@@ -102,32 +105,19 @@ GoRouter createAppRouter({String initialLocation = AppRoutes.splash}) {
       ),
       GoRoute(
         path: AppRoutes.calculator,
-        builder: (_, _) => const _ModulePlaceholderView(
-          title: 'Calculator & Split Suite',
-          subtitle: 'Basic, Scientific, Unit Converter, Percentage & Split',
-        ),
+        builder: (_, _) => const CalculatorScreen(),
       ),
       GoRoute(
         path: '/calculator/units',
-        builder: (_, _) => const _ModulePlaceholderView(
-          title: 'Unit Converter',
-          subtitle:
-              'Length, Mass, Temperature, Area, Volume, Speed, Time, Data',
-        ),
+        builder: (_, _) => const UnitConverterScreen(),
       ),
       GoRoute(
         path: '/calculator/percent',
-        builder: (_, _) => const _ModulePlaceholderView(
-          title: 'Percentage Calculator',
-          subtitle: 'Explicit percentage calculations',
-        ),
+        builder: (_, _) => const PercentageCalculatorScreen(),
       ),
       GoRoute(
         path: '/calculator/split',
-        builder: (_, _) => const _ModulePlaceholderView(
-          title: 'Expense Split Calculator',
-          subtitle: 'Exact centavo allocation & remainder handling',
-        ),
+        builder: (_, _) => const ExpenseSplitScreen(),
       ),
       GoRoute(
         path: AppRoutes.search,
@@ -418,23 +408,39 @@ GoRouter createAppRouter({String initialLocation = AppRoutes.splash}) {
                   ],
                 ),
                 routes: [
-                  for (final sub in [
-                    ('budget', 'Allowance & SmartBudget'),
-                    ('schoolpay', 'SchoolPay Radar'),
-                    ('recurring', 'Recurring Expenses'),
-                    ('receipts', 'Receipt Vault'),
-                    ('analytics', 'Financial Analytics & Forecast'),
-                    ('nospend', 'No-Spend Calendar'),
-                    ('reports', 'Ledger & PDF/CSV Reports'),
-                    ('savings', 'SaveSnap & Virtual Envelopes'),
-                  ])
-                    GoRoute(
-                      path: sub.$1,
-                      builder: (_, _) => _ModulePlaceholderView(
-                        title: sub.$2,
-                        subtitle: 'Module route /finance/${sub.$1}',
-                      ),
-                    ),
+                  GoRoute(
+                    path: 'budget',
+                    builder: (_, _) => const BudgetAllowanceScreen(),
+                  ),
+                  GoRoute(
+                    path: 'schoolpay',
+                    builder: (_, _) => const SchoolPayAndRecurringScreen(),
+                  ),
+                  GoRoute(
+                    path: 'recurring',
+                    builder: (_, _) =>
+                        const SchoolPayAndRecurringScreen(recurringMode: true),
+                  ),
+                  GoRoute(
+                    path: 'receipts',
+                    builder: (_, _) => const ReceiptVaultScreen(),
+                  ),
+                  GoRoute(
+                    path: 'analytics',
+                    builder: (_, _) => const FinanceAnalyticsScreen(),
+                  ),
+                  GoRoute(
+                    path: 'nospend',
+                    builder: (_, _) => const NoSpendCalendarScreen(),
+                  ),
+                  GoRoute(
+                    path: 'reports',
+                    builder: (_, _) => const FinanceReportsScreen(),
+                  ),
+                  GoRoute(
+                    path: 'savings',
+                    builder: (_, _) => const SavingsScreen(),
+                  ),
                 ],
               ),
             ],

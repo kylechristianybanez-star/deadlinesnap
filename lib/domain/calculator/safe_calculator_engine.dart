@@ -1,11 +1,9 @@
 import 'dart:math' as math;
+
 import '../models/app_models.dart';
 
 class CalculatorEvalResult {
-  const CalculatorEvalResult({
-    this.value,
-    this.error,
-  });
+  const CalculatorEvalResult({this.value, this.error});
 
   final double? value;
   final String? error;
@@ -39,7 +37,9 @@ class SafeCalculatorEngine {
         return const CalculatorEvalResult(error: 'Unexpected trailing syntax');
       }
       if (val.isNaN || val.isInfinite) {
-        return const CalculatorEvalResult(error: 'Math domain or overflow error');
+        return const CalculatorEvalResult(
+          error: 'Math domain or overflow error',
+        );
       }
       return CalculatorEvalResult(value: val);
     } on FormatException catch (e) {
@@ -120,7 +120,8 @@ class SafeCalculatorEngine {
     return tokens;
   }
 
-  static bool _isDigit(String c) => c.codeUnitAt(0) >= 48 && c.codeUnitAt(0) <= 57;
+  static bool _isDigit(String c) =>
+      c.codeUnitAt(0) >= 48 && c.codeUnitAt(0) <= 57;
   static bool _isAlpha(String c) {
     final u = c.codeUnitAt(0);
     return (u >= 65 && u <= 90) || (u >= 97 && u <= 122);
@@ -304,9 +305,29 @@ class UnitConverterEngine {
   const UnitConverterEngine._();
 
   static const Map<String, Map<String, double>> linearFactorsToBase = {
-    'Length': {'m': 1, 'km': 1000, 'cm': 0.01, 'mm': 0.001, 'mi': 1609.344, 'ft': 0.3048, 'in': 0.0254},
-    'Mass': {'kg': 1, 'g': 0.001, 'mg': 1e-6, 'lb': 0.45359237, 'oz': 0.028349523},
-    'Area': {'sqm': 1, 'sqkm': 1e6, 'sqcm': 0.0001, 'sqft': 0.09290304, 'ha': 10000},
+    'Length': {
+      'm': 1,
+      'km': 1000,
+      'cm': 0.01,
+      'mm': 0.001,
+      'mi': 1609.344,
+      'ft': 0.3048,
+      'in': 0.0254,
+    },
+    'Mass': {
+      'kg': 1,
+      'g': 0.001,
+      'mg': 1e-6,
+      'lb': 0.45359237,
+      'oz': 0.028349523,
+    },
+    'Area': {
+      'sqm': 1,
+      'sqkm': 1e6,
+      'sqcm': 0.0001,
+      'sqft': 0.09290304,
+      'ha': 10000,
+    },
     'Volume': {'L': 1, 'mL': 0.001, 'gal': 3.785411784, 'cup': 0.24},
     'Speed': {'m/s': 1, 'km/h': 1 / 3.6, 'mph': 0.44704},
     'Time': {'s': 1, 'min': 60, 'hr': 3600, 'day': 86400},
