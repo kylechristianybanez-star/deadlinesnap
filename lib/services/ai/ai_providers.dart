@@ -190,6 +190,13 @@ class GatewayCloudAiProvider implements AiProvider {
 
     final sw = Stopwatch()..start();
     try {
+      var trimmedSource = request.sourceText;
+      if (trimmedSource.length > 11500) {
+        final cut = trimmedSource.substring(0, 11500);
+        final lastSpace = cut.lastIndexOf(RegExp(r'\s'));
+        trimmedSource = lastSpace > 10000 ? cut.substring(0, lastSpace) : cut;
+      }
+
       final resp = await _client
           .post(
             Uri.parse(gatewayUrl),
@@ -206,7 +213,7 @@ class GatewayCloudAiProvider implements AiProvider {
               'difficulty': request.difficulty,
               'outputLength': request.outputLength,
               'questionCount': request.questionCount,
-              'sourceText': request.sourceText,
+              'sourceText': trimmedSource,
             }),
           )
           .timeout(timeout);
@@ -289,13 +296,17 @@ class GatewayCloudAiProvider implements AiProvider {
       }
 
       sw.stop();
+      final servedBy = (decoded['servedBy'] as String?)?.toLowerCase();
+      final label = (id == 'gemini' && servedBy == 'groq')
+          ? 'Groq Free (Auto-Failover via Gateway) · Consented Cloud AI'
+          : '$displayName · Consented Cloud AI';
       return AiResponse(
         ok: true,
         summaryPoints: points,
         flashcards: cards,
         questions: questions,
         rawText: points.map((p) => '• $p').join('\n'),
-        groundingLabel: '$displayName · Consented Gateway Output',
+        groundingLabel: label,
         usage: AiUsageMetadata(
           providerId: id,
           modelId: modelId,

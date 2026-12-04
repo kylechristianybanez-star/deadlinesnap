@@ -1,4 +1,5 @@
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
@@ -14,6 +15,7 @@ import '../../domain/academic/academic_engines.dart';
 import '../../domain/ai/ai_engine.dart';
 import '../../domain/models/app_models.dart';
 import '../../services/ai/ai_providers.dart';
+import '../../services/documents/document_text_extractor.dart';
 
 const _uuid = Uuid();
 
@@ -103,9 +105,74 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
   List<Map<String, dynamic>> _questions = [];
   String _groundingLabel = '';
   bool _generating = false;
+  bool _importingFile = false;
+  String? _importedFileLabel;
   CancellationToken? _cancelToken;
   int _correctCount = 0;
   int _answeredCount = 0;
+
+  Future<void> _importStudyFile() async {
+    setState(() => _importingFile = true);
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: DocumentTextExtractor.supportedExtensions,
+        withData: true,
+      );
+      if (picked == null || picked.files.isEmpty) return;
+
+      final file = picked.files.first;
+      final bytes = file.bytes;
+      if (bytes == null) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not read bytes from the selected file.'),
+          ),
+        );
+        return;
+      }
+
+      final result = DocumentTextExtractor.extract(
+        fileName: file.name,
+        bytes: bytes,
+      );
+      if (!mounted) return;
+
+      if (!result.ok) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(result.errorMessage ?? 'File import failed.')),
+        );
+        return;
+      }
+
+      setState(() {
+        _sourceCtrl.text = result.text;
+        if (_titleCtrl.text.trim().isEmpty) {
+          _titleCtrl.text = DocumentTextExtractor.suggestedTitleFromFileName(
+            file.name,
+          );
+        }
+        _importedFileLabel =
+            '${file.name} (${result.sourceFormat} · ${result.charCount} chars)';
+      });
+
+      final cloudNote = result.charCount > 11500
+          ? ' Cloud AI will process the first 11,500 chars.'
+          : '';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Imported ${result.charCount} chars from ${file.name}.$cloudNote',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _importingFile = false);
+      }
+    }
+  }
 
   Future<bool> _checkOnline() async {
     try {
@@ -260,6 +327,39 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                         ? 'Free Cloud AI Gateway (${prefs.preferredCloudAiProvider.toUpperCase()}) · Offline Fallback'
                         : 'Built-in Extractive / Template Mode (Zero-Cost)',
                   ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: (_generating || _importingFile)
+                          ? null
+                          : _importStudyFile,
+                      icon: const Icon(Icons.upload_file_rounded),
+                      label: Text(
+                        _importingFile ? 'Importing...' : 'Import PDF / File',
+                      ),
+                    ),
+                    if (_sourceCtrl.text.isNotEmpty ||
+                        _importedFileLabel != null)
+                      TextButton(
+                        onPressed: _generating
+                            ? null
+                            : () => setState(() {
+                                _sourceCtrl.clear();
+                                _importedFileLabel = null;
+                              }),
+                        child: const Text('Clear'),
+                      ),
+                    if (_importedFileLabel != null)
+                      Chip(
+                        avatar: const Icon(Icons.description_rounded, size: 16),
+                        label: Text(_importedFileLabel!),
+                      ),
+                  ],
                 ),
                 const SizedBox(height: 8),
                 TextField(

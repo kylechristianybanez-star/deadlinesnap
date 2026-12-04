@@ -137,34 +137,87 @@ class SettingsAndAiScreen extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Provider Status (Adult-Admin Verified Required)',
+                  'AI Providers & Gateway Status',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 8),
                 for (final p in AiProviderRegistry.catalog)
-                  ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(p.displayName),
-                    subtitle: Text('${p.modelId} · ${p.termsNote}'),
-                    trailing: Chip(
-                      label: Text(
-                        !p.isCloud
-                            ? (p.id == 'local_deterministic'
-                                  ? 'Active'
-                                  : 'Optional')
-                            : (!p.isZeroCostEligible
-                                  ? 'Blocked'
-                                  : (AppConfig.isAiGatewayConfigured &&
-                                            (p.id == 'gemini' || p.id == 'groq')
-                                        ? (prefs.aiCloudConsent
-                                              ? 'Ready'
-                                              : 'Consent Off')
-                                        : (AppConfig.isAiGatewayConfigured
-                                              ? 'Disabled'
-                                              : 'Unconfigured'))),
-                      ),
-                    ),
+                  Builder(
+                    builder: (context) {
+                      final isGatewaySupported =
+                          AppConfig.isAiGatewayConfigured &&
+                          (p.id == 'gemini' || p.id == 'groq');
+                      final cloudOn =
+                          prefs.aiCloudConsent &&
+                          prefs.aiMode != AiOperationMode.offlineOnly;
+                      final selectedProvider =
+                          prefs.preferredCloudAiProvider == 'groq'
+                          ? 'groq'
+                          : 'gemini';
+
+                      final String badgeText;
+                      final bool highlightActive;
+                      if (!p.isCloud) {
+                        badgeText = p.id == 'local_deterministic'
+                            ? 'Active'
+                            : 'Optional';
+                        highlightActive = p.id == 'local_deterministic';
+                      } else if (!p.isZeroCostEligible) {
+                        badgeText = 'Blocked';
+                        highlightActive = false;
+                      } else if (isGatewaySupported) {
+                        if (!cloudOn) {
+                          badgeText = 'Off';
+                          highlightActive = false;
+                        } else if (selectedProvider == p.id) {
+                          badgeText = 'Active';
+                          highlightActive = true;
+                        } else {
+                          badgeText = 'Standby';
+                          highlightActive = false;
+                        }
+                      } else {
+                        badgeText = AppConfig.isAiGatewayConfigured
+                            ? 'Disabled'
+                            : 'Unconfigured';
+                        highlightActive = false;
+                      }
+
+                      final subtitleText = isGatewaySupported
+                          ? '${p.modelId} · Verified free tier via Cloudflare gateway (tap to activate)'
+                          : '${p.modelId} · ${p.termsNote}';
+
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        onTap: isGatewaySupported
+                            ? () => ref
+                                  .read(preferencesProvider.notifier)
+                                  .update(
+                                    prefs.copyWith(
+                                      aiCloudConsent: true,
+                                      aiMode:
+                                          prefs.aiMode ==
+                                              AiOperationMode.offlineOnly
+                                          ? AiOperationMode.smartHybrid
+                                          : prefs.aiMode,
+                                      preferredCloudAiProvider: p.id,
+                                    ),
+                                  )
+                            : null,
+                        title: Text(p.displayName),
+                        subtitle: Text(subtitleText),
+                        trailing: Chip(
+                          backgroundColor: highlightActive
+                              ? AppColors.emerald.withValues(alpha: 0.18)
+                              : null,
+                          side: highlightActive
+                              ? const BorderSide(color: AppColors.emerald)
+                              : null,
+                          label: Text(badgeText),
+                        ),
+                      );
+                    },
                   ),
               ],
             ),

@@ -236,19 +236,26 @@ class AccountIsolatedAiCache {
 
   final AppDatabase _db;
 
-  String _cacheId(String accountId, AiRequest req) {
+  String _cacheId(
+    String accountId,
+    AiRequest req, {
+    String engineKey = 'local',
+  }) {
     final digest = sha256
         .convert(
           utf8.encode(
-            '$accountId|${req.taskKind.name}|${req.language}|${req.difficulty}|${req.sourceText}',
+            '$accountId|$engineKey|${req.taskKind.name}|${req.language}|${req.difficulty}|${req.sourceText}',
           ),
         )
         .toString();
     return '${accountId}_$digest';
   }
 
-  Future<AiResponse?> getCached(AiRequest req) async {
-    final key = _cacheId(req.accountId, req);
+  Future<AiResponse?> getCached(
+    AiRequest req, {
+    String engineKey = 'local',
+  }) async {
+    final key = _cacheId(req.accountId, req, engineKey: engineKey);
     final raw = await _db.getRecord(StorageStores.aiCache, key);
     if (raw == null || raw['accountId'] != req.accountId) return null;
     return AiResponse(
@@ -268,9 +275,13 @@ class AccountIsolatedAiCache {
     );
   }
 
-  Future<void> putCached(AiRequest req, AiResponse res) async {
+  Future<void> putCached(
+    AiRequest req,
+    AiResponse res, {
+    String engineKey = 'local',
+  }) async {
     if (!res.ok) return;
-    final key = _cacheId(req.accountId, req);
+    final key = _cacheId(req.accountId, req, engineKey: engineKey);
     await _db.putRecord(StorageStores.aiCache, key, {
       'id': key,
       'accountId': req.accountId,
@@ -508,15 +519,21 @@ class AiRouter {
       return _inFlightOrIdempotent[request.idempotencyKey]!;
     }
 
+    final cacheEngineKey =
+        (mode == AiOperationMode.offlineOnly ||
+            authorizedCloudDestinationId == null)
+        ? 'local'
+        : 'cloud:$authorizedCloudDestinationId';
+
     // Check account-isolated cache first
     if (cache != null) {
-      final cached = await cache!.getCached(request);
+      final cached = await cache!.getCached(request, engineKey: cacheEngineKey);
       if (cached != null) return cached;
     }
 
     if (mode == AiOperationMode.offlineOnly) {
       final out = await _runLocal(request, cancelToken: cancelToken);
-      return _cacheAndRemember(request, out);
+      return _cacheAndRemember(request, out, engineKey: 'local');
     }
 
     // Try explicitly authorized cloud provider if eligible
@@ -558,7 +575,11 @@ class AiRouter {
           );
           if (res.ok) {
             _userDailyUsed++;
-            return _cacheAndRemember(request, res);
+            return _cacheAndRemember(
+              request,
+              res,
+              engineKey: 'cloud:${provider.id}',
+            );
           }
           // CRITICAL: Never retry a safety refusal on another provider.
           if (res.errorCode == AiErrorCode.safetyRefusal ||
@@ -582,7 +603,7 @@ class AiRouter {
     }
 
     final localOut = await _runLocal(request, cancelToken: cancelToken);
-    return _cacheAndRemember(request, localOut);
+    return _cacheAndRemember(request, localOut, engineKey: 'local');
   }
 
   Future<AiResponse> _runLocal(
@@ -604,9 +625,13 @@ class AiRouter {
     return localFallback.generate(request, cancelToken: cancelToken);
   }
 
-  Future<AiResponse> _cacheAndRemember(AiRequest req, AiResponse res) async {
+  Future<AiResponse> _cacheAndRemember(
+    AiRequest req,
+    AiResponse res, {
+    String engineKey = 'local',
+  }) async {
     if (res.ok && cache != null) {
-      await cache!.putCached(req, res);
+      await cache!.putCached(req, res, engineKey: engineKey);
     }
     if (res.ok && req.idempotencyKey != null) {
       _inFlightOrIdempotent[req.idempotencyKey!] = res;
