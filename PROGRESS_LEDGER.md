@@ -1,0 +1,52 @@
+# DeadlineSnap — Implementation Progress Ledger
+
+**Project Root:** `D:\Brad\DeadlineSnap`  
+**Repository Branch:** `main`  
+**Mode:** Zero-Cost Mode (default, mandatory), Local-First, Offline-Capable
+
+---
+
+## Original Donation Asset Integrity Baseline
+Original files in `assets/donations/` MUST remain unmodified, excluded from Git (`.gitignore`), excluded from `pubspec.yaml` and public release artifacts until explicit owner/adult authorization:
+
+| File | Size (bytes) | SHA-256 |
+|---|---|---|
+| `assets/donations/gcash_qr.webp` | 74,572 | `E6F2DF0C09882FC02AFE8524B6B7F67445D557B2891E607868EBB18DABE453FE` |
+| `assets/donations/gotyme_qr.png` | 128,748 | `CCB8411E393759154C3C8961E1284F5DF2139976234C250AC083AE739C6EE488` |
+| `assets/donations/maya_qr.webp` | 45,548 | `0407E562D67F887AFB93E47B3FE21E517A7F75C4EEABD72980F065DF69F45235` |
+
+---
+
+## Phase Tracker
+
+| Phase | Description | Status | Verification & Commit |
+|---|---|---|---|
+| **Phase 1** | Environment inspection & SDK install, Git init, `.gitignore`, `.env.example`, asset hashes, capability matrix | `DONE` | `flutter doctor -v` passed (Flutter 3.50.1, Dart 3.14.0, Android SDK 36.0.0, Chrome) |
+| **Phase 2** | Flutter scaffold, design system, localization (EN/FIL), GoRouter shell, SQLite + IndexedDB versioned storage & migrations | `IN_PROGRESS` | — |
+| **Phase 3** | Academic, Schedule & Learning modules (#11–41) | `PENDING` | — |
+| **Phase 4** | Finance, Savings & Safe Calculator modules (#42–77) | `PENDING` | — |
+| **Phase 5** | Capture, OCR, Voice, Documents & Hybrid Multi-AI engine + gateways (#1–10, #88–96, AI docs) | `PENDING` | — |
+| **Phase 6** | Optional Supabase Auth, Sync, Groups, Security, UX & Support modules (#78–87, #97–150) | `PENDING` | — |
+| **Phase 7** | Official Website, PWA configuration & Playwright E2E verification | `PENDING` | — |
+| **Phase 8** | Comprehensive audits, signed/verified release builds & final documentation suite | `PENDING` | — |
+
+---
+
+## Environment Snapshot
+- **OS:** Windows (`win32`)
+- **Git:** `2.53.0.windows.1`
+- **Node.js / npm:** `v24.14.0` / `11.9.0`
+- **Python:** `Python 3.14`
+- **Browsers:** Chrome (`C:\Program Files\Google\Chrome\Application\chrome.exe`), Edge (`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`)
+- **Installed User-Space SDKs:**
+  - Flutter SDK (`stable`, `3.50.1`, Dart `3.14.0`): `C:\Users\iCon\dev\flutter`
+  - Eclipse Temurin JDK 17 (`17.0.21.1+2`): `C:\Users\iCon\dev\jdk-17`
+  - Android SDK (`platforms;android-36`, `platforms;android-35`, `build-tools;36.0.0`, `build-tools;35.0.0`, `platform-tools`, all licenses accepted): `C:\Users\iCon\AppData\Local\Android\Sdk`
+
+---
+
+## Open Blockers / Owner Decisions Needed Later
+1. **Release Keystore Signing (Android):** Owner must generate/provide private keystore (`android/key.properties` outside Git) before building an owner-signed production APK/AAB for public distribution.
+2. **Donation QR Authorization:** `ENABLE_AUTHORIZED_DONATION_QRS` remains `false` until explicit adult owner authorization.
+3. **Cloud Credentials & Public Deployment:** Optional Supabase project, Cloudflare Pages, and GitHub Releases remain unconfigured/unpublished until owner approval.
+4. **Physical Hardware Testing:** Android phone & iPhone/iPad Safari physical device tests require user hardware access.

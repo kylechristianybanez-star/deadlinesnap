@@ -1,0 +1,57 @@
+# Private donation QR assets (must NOT be committed to public repositories or bundled before owner authorization)
+assets/donations/
+assets/donations/*
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.env
+!*.env.example
+
+# Android signing & secrets
+android/key.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+coverage/
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+
+# Generated / native build artifacts
+android/.gradle/
+android/local.properties
+android/captures/
+android/gradlew
+android/gradlew.bat
+android/gradle/wrapper/gradle-wrapper.jar
+*.apk
+*.aab
+*.ap_
+
+# Website / Node / Playwright
+website/node_modules/
+website/dist/
+website/.vite/
+playwright-report/
+test-results/
+
+# OS / temporary files
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
