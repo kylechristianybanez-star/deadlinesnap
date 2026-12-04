@@ -162,6 +162,37 @@ void main() {
       expect(res.text, contains('Study Guide Notes'));
     });
 
+    test('extracts per-character positioned PDF text without letter spaces', () {
+      const stream = '''
+BT /F1 12 Tf
+1 0 0 1 72 720 Tm (I) Tj
+1 0 0 1 76 720 Tm (L) Tj
+1 0 0 1 82 720 Tm (O) Tj
+1 0 0 1 89 720 Tm (1) Tj
+1 0 0 1 95 720 Tm (.) Tj
+1 0 0 1 106 720 Tm (B) Tj
+1 0 0 1 113 720 Tm (l) Tj
+1 0 0 1 116 720 Tm (a) Tj
+1 0 0 1 122 720 Tm (d) Tj
+1 0 0 1 129 720 Tm (e) Tj
+1 0 0 1 72 702 Tm (Laravel views use components.) Tj
+ET
+''';
+      final compressed = const ZLibEncoder().encode(utf8.encode(stream));
+      final buf = BytesBuilder()
+        ..add(latin1.encode('%PDF-1.4\n1 0 obj << /Length ${compressed.length} /Filter /FlateDecode >> stream\n'))
+        ..add(compressed)
+        ..add(latin1.encode('\nendstream endobj\n%%EOF\n'));
+
+      final res = DocumentTextExtractor.extract(
+        fileName: 'per_char.pdf',
+        bytes: buf.toBytes(),
+      );
+      expect(res.ok, isTrue);
+      expect(res.text, contains('ILO1. Blade'));
+      expect(res.text, isNot(contains('I L O 1')));
+    });
+
     test('returns friendly error for scanned/textless PDF and oversized files', () {
       final emptyPdf = Uint8List.fromList(
         latin1.encode('%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF'),

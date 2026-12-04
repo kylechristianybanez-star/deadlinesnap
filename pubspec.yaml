@@ -73,6 +73,9 @@ flutter:
 
   assets:
     - assets/placeholders/support_qr_placeholder.png
+    - assets/donations/gcash_qr.webp
+    - assets/donations/maya_qr.webp
+    - assets/donations/gotyme_qr.png
     - assets/fonts/SpaceGrotesk-OFL.txt
     - assets/fonts/Inter-OFL.txt
 

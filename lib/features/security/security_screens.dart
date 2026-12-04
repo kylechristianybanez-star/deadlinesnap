@@ -348,6 +348,25 @@ class SupportDeadlineSnapScreen extends StatefulWidget {
 
 class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
   String _provider = 'GCash';
+  bool _showAllGrid = false;
+
+  static const _qrInfos = <String, ({String asset, Color accent, String label})>{
+    'GCash': (
+      asset: 'assets/donations/gcash_qr.webp',
+      accent: Color(0xFF007DFE),
+      label: 'GCash InstaPay QR',
+    ),
+    'Maya': (
+      asset: 'assets/donations/maya_qr.webp',
+      accent: AppColors.emerald,
+      label: 'Maya QR Ph',
+    ),
+    'GoTyme': (
+      asset: 'assets/donations/gotyme_qr.png',
+      accent: AppColors.cyan,
+      label: 'GoTyme Bank QR',
+    ),
+  };
 
   Future<void> _openOfficialAppInfo() async {
     final uri = switch (_provider) {
@@ -368,6 +387,34 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
     }
   }
 
+  void _openFullScreenQr(String title, String assetPath) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Image.asset(
+            assetPath,
+            width: 280,
+            height: 280,
+            fit: BoxFit.contain,
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     const authorized = AppConfig.enableAuthorizedDonationQrs;
@@ -377,19 +424,40 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          GlassCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '100% Free & Optional Adult-Only Support',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'DeadlineSnap has zero subscriptions, zero ads, and zero locked features. Optional support information is intended strictly for eligible adults.',
-                ),
+          AnimatedReveal(
+            index: 0,
+            child: FuturisticHeroBanner(
+              colors: const [
+                Color(0xFF312E81),
+                Color(0xFF1D4ED8),
+                Color(0xFF0E7490),
               ],
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.volunteer_activism_rounded,
+                        color: AppColors.cyan,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '100% Free & Optional Adult-Only Support',
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(color: Colors.white),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'DeadlineSnap has zero subscriptions, zero ads, and zero locked features. Optional support information is intended strictly for eligible adults.',
+                    style: TextStyle(color: Colors.white70),
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 12),
@@ -412,30 +480,150 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
               ),
             )
           else
-            GlassCard(
-              child: Column(
-                children: [
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: 'GCash', label: Text('GCash')),
-                      ButtonSegment(value: 'Maya', label: Text('Maya')),
-                      ButtonSegment(value: 'GoTyme', label: Text('GoTyme')),
-                    ],
-                    selected: {_provider},
-                    onSelectionChanged: (s) =>
-                        setState(() => _provider = s.first),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Authorized display enabled. Public QR display necessarily exposes account info visible in the original QR.',
-                  ),
-                  const SizedBox(height: 10),
-                  OutlinedButton.icon(
-                    onPressed: _openOfficialAppInfo,
-                    icon: const Icon(Icons.open_in_new_rounded),
-                    label: Text('Open $_provider Info / Manual App'),
-                  ),
-                ],
+            AnimatedReveal(
+              index: 1,
+              child: GlassCard(
+                borderColor: _qrInfos[_provider]!.accent.withValues(alpha: 0.45),
+                glowColor: _qrInfos[_provider]!.accent,
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SegmentedButton<String>(
+                            segments: const [
+                              ButtonSegment(
+                                value: 'GCash',
+                                label: Text('GCash'),
+                              ),
+                              ButtonSegment(value: 'Maya', label: Text('Maya')),
+                              ButtonSegment(
+                                value: 'GoTyme',
+                                label: Text('GoTyme'),
+                              ),
+                            ],
+                            selected: {_provider},
+                            onSelectionChanged: (s) => setState(() {
+                              _provider = s.first;
+                              _showAllGrid = false;
+                            }),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    FilterChip(
+                      avatar: const Icon(Icons.grid_view_rounded, size: 16),
+                      label: const Text('Show All 3 QRs'),
+                      selected: _showAllGrid,
+                      onSelected: (v) => setState(() => _showAllGrid = v),
+                    ),
+                    const SizedBox(height: 14),
+                    if (_showAllGrid)
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 12,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          for (final entry in _qrInfos.entries)
+                            InkWell(
+                              borderRadius: BorderRadius.circular(18),
+                              onTap: () => _openFullScreenQr(
+                                entry.value.label,
+                                entry.value.asset,
+                              ),
+                              child: Container(
+                                width: 175,
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(18),
+                                  border: Border.all(
+                                    color: entry.value.accent,
+                                    width: 2,
+                                  ),
+                                ),
+                                child: Column(
+                                  children: [
+                                    Image.asset(
+                                      entry.value.asset,
+                                      width: 150,
+                                      height: 150,
+                                      fit: BoxFit.contain,
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      entry.key,
+                                      style: const TextStyle(
+                                        color: Color(0xFF0F172A),
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      )
+                    else
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 240),
+                        child: Column(
+                          key: ValueKey(_provider),
+                          children: [
+                            InkWell(
+                              borderRadius: BorderRadius.circular(22),
+                              onTap: () => _openFullScreenQr(
+                                _qrInfos[_provider]!.label,
+                                _qrInfos[_provider]!.asset,
+                              ),
+                              child: Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(22),
+                                  border: Border.all(
+                                    color: _qrInfos[_provider]!.accent,
+                                    width: 2.2,
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: _qrInfos[_provider]!.accent
+                                          .withValues(alpha: 0.28),
+                                      blurRadius: 18,
+                                    ),
+                                  ],
+                                ),
+                                child: Image.asset(
+                                  _qrInfos[_provider]!.asset,
+                                  width: 230,
+                                  height: 230,
+                                  fit: BoxFit.contain,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              '${_qrInfos[_provider]!.label} · Tap QR to enlarge',
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Authorized display enabled. Optional & non-mandatory.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _openOfficialAppInfo,
+                      icon: const Icon(Icons.open_in_new_rounded),
+                      label: Text('Open $_provider Official Info'),
+                    ),
+                  ],
+                ),
               ),
             ),
         ],

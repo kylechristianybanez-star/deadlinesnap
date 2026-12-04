@@ -55,87 +55,113 @@ Future<bool> showConfirmedTransactionDialog({
   final saved = await showDialog<bool>(
     context: context,
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setS) => AlertDialog(
-        title: const Text('Confirm Record'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<TransactionType>(
-                initialValue: type,
-                decoration: const InputDecoration(labelText: 'Type'),
-                items: const [
-                  DropdownMenuItem(
-                    value: TransactionType.expense,
-                    child: Text('Expense'),
-                  ),
-                  DropdownMenuItem(
-                    value: TransactionType.income,
-                    child: Text('Income / Allowance'),
-                  ),
-                ],
-                onChanged: (v) =>
-                    setS(() => type = v ?? TransactionType.expense),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: titleCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Purpose / Title *',
-                  hintText: 'e.g., Jeepney fare, Canteen lunch',
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: amountCtrl,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                decoration: const InputDecoration(
-                  labelText: 'Amount (PHP) *',
-                  hintText: '0.00',
-                ),
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                initialValue: categories.contains(category)
-                    ? category
-                    : 'Other',
-                decoration: const InputDecoration(labelText: 'Category'),
-                items: categories
-                    .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                    .toList(),
-                onChanged: (v) => setS(() => category = v ?? 'Other'),
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                initialValue: method,
-                decoration: const InputDecoration(labelText: 'Payment Method'),
-                items: const [
-                  DropdownMenuItem(value: 'Cash', child: Text('Cash')),
-                  DropdownMenuItem(
-                    value: 'GCash',
-                    child: Text('GCash (Recorded)'),
-                  ),
-                  DropdownMenuItem(
-                    value: 'Maya',
-                    child: Text('Maya (Recorded)'),
-                  ),
-                  DropdownMenuItem(value: 'Bank', child: Text('Bank / Card')),
-                ],
-                onChanged: (v) => setS(() => method = v ?? 'Cash'),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: notesCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Notes (optional)',
-                ),
-              ),
-            ],
+      builder: (ctx, setS) {
+        final isIncome = type == TransactionType.income;
+        final accent = isIncome ? AppColors.emerald : AppColors.coral;
+        return AlertDialog(
+          title: FuturisticDialogHeader(
+            icon: isIncome
+                ? Icons.arrow_downward_rounded
+                : Icons.receipt_long_rounded,
+            title: isIncome ? 'Record Income / Allowance' : 'Record Expense',
+            subtitle: 'Exact centavo personal ledger entry',
+            accent: accent,
           ),
-        ),
-        actions: [
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SegmentedButton<TransactionType>(
+                  segments: const [
+                    ButtonSegment(
+                      value: TransactionType.expense,
+                      label: Text('Expense'),
+                      icon: Icon(Icons.north_east_rounded, size: 16),
+                    ),
+                    ButtonSegment(
+                      value: TransactionType.income,
+                      label: Text('Income'),
+                      icon: Icon(Icons.south_west_rounded, size: 16),
+                    ),
+                  ],
+                  selected: {type},
+                  onSelectionChanged: (s) => setS(() => type = s.first),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Purpose / Title *',
+                    hintText: 'e.g., Jeepney fare, Canteen lunch',
+                    prefixIcon: Icon(Icons.edit_note_rounded),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: amountCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Amount (PHP) *',
+                    hintText: '0.00',
+                    prefixText: '₱ ',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                FuturisticFormSection(
+                  label: 'Category',
+                  accent: accent,
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final c in categories)
+                        ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(c),
+                          selected: category == c,
+                          onSelected: (_) => setS(() => category = c),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                FuturisticFormSection(
+                  label: 'Payment Method',
+                  accent: AppColors.cyan,
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final m in const [
+                        ('Cash', 'Cash'),
+                        ('GCash', 'GCash'),
+                        ('Maya', 'Maya'),
+                        ('Bank', 'Bank / Card'),
+                      ])
+                        ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(m.$2),
+                          selected: method == m.$1,
+                          onSelected: (_) => setS(() => method = m.$1),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: notesCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Notes (optional)',
+                    prefixIcon: Icon(Icons.notes_rounded),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('Cancel'),
@@ -160,7 +186,8 @@ Future<bool> showConfirmedTransactionDialog({
             child: const Text('Confirm & Save'),
           ),
         ],
-      ),
+        );
+      },
     ),
   );
 

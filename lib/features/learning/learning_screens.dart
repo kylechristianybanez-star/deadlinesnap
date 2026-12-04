@@ -99,11 +99,14 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
   final _titleCtrl = TextEditingController();
   final _sourceCtrl = TextEditingController();
   final _countCtrl = TextEditingController(text: '10');
+  final _scrollCtrl = ScrollController();
   String _difficulty = 'medium';
   String _language = 'en';
   String _outputMode = 'reviewer_and_quiz';
   String _codeLanguage = 'auto';
   bool _instantCheck = true;
+  bool _autoGenerateOnImport = true;
+  bool _setupExpanded = true;
   int _questionCount = 10;
   Set<String> _selectedTypes = {
     'multiple_choice',
@@ -208,6 +211,10 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
           ),
         ),
       );
+      if (_autoGenerateOnImport) {
+        if (mounted) setState(() => _importingFile = false);
+        await _generateExtractiveReviewer();
+      }
     } finally {
       if (mounted) {
         setState(() => _importingFile = false);
@@ -441,6 +448,8 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
     }
 
     if (!mounted) return;
+    final hasResults =
+        collectedPoints.isNotEmpty || collectedQuestions.isNotEmpty;
     setState(() {
       _generating = false;
       _progressLabel = '';
@@ -449,8 +458,18 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
       _flashcards = collectedCards;
       _questions = _outputMode == 'reviewer_only' ? [] : collectedQuestions;
       _groundingLabel = finalLabel;
+      if (hasResults) {
+        _setupExpanded = false;
+      }
       _resetQuizState();
     });
+    if (hasResults && _scrollCtrl.hasClients) {
+      await _scrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   Future<void> _saveFlashcardsToDeck() async {
@@ -509,6 +528,7 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
     _titleCtrl.dispose();
     _sourceCtrl.dispose();
     _countCtrl.dispose();
+    _scrollCtrl.dispose();
     _resetQuizState();
     super.dispose();
   }
@@ -545,6 +565,7 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Reviewer Maker & Quiz')),
       body: ListView(
+        controller: _scrollCtrl,
         padding: const EdgeInsets.all(16),
         children: [
           AnimatedReveal(
@@ -552,41 +573,128 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
             enabled: animate,
             child: GlassCard(
               borderColor: usingCloud
-                  ? AppColors.cyan.withValues(alpha: 0.40)
-                  : null,
+                  ? AppColors.cyan.withValues(alpha: 0.45)
+                  : AppColors.violet.withValues(alpha: 0.35),
               glowColor: usingCloud ? AppColors.cyan : AppColors.violet,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Chip(
-                    avatar: Icon(
-                      usingCloud
-                          ? Icons.cloud_done_rounded
-                          : Icons.offline_bolt_rounded,
-                      size: 16,
-                      color: usingCloud ? AppColors.cyan : AppColors.emerald,
-                    ),
-                    label: Text(
-                      usingCloud
-                          ? 'Free Cloud AI (${prefs.preferredCloudAiProvider.toUpperCase()}) · Offline Fallback'
-                          : 'Built-in Extractive Engine (Zero-Cost)',
-                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  usingCloud
+                                      ? Icons.cloud_done_rounded
+                                      : Icons.offline_bolt_rounded,
+                                  size: 18,
+                                  color: usingCloud
+                                      ? AppColors.cyan
+                                      : AppColors.emerald,
+                                ),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: Text(
+                                    usingCloud
+                                        ? 'Free Cloud AI: ${prefs.preferredCloudAiProvider.toUpperCase()}'
+                                        : 'Built-in Extractive Engine (Zero-Cost)',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.titleSmall,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (AppConfig.isAiGatewayConfigured)
+                              Text(
+                                usingCloud
+                                    ? 'Online AI active · Auto-fallback to offline if needed'
+                                    : 'Tap switch to turn ON Gemini / Groq Free Cloud AI',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                          ],
+                        ),
+                      ),
+                      if (AppConfig.isAiGatewayConfigured)
+                        Switch(
+                          value: usingCloud,
+                          onChanged: (v) => ref
+                              .read(preferencesProvider.notifier)
+                              .update(
+                                prefs.copyWith(
+                                  aiCloudConsent: v,
+                                  aiMode: v &&
+                                          prefs.aiMode ==
+                                              AiOperationMode.offlineOnly
+                                      ? AiOperationMode.smartHybrid
+                                      : prefs.aiMode,
+                                ),
+                              ),
+                        ),
+                    ],
                   ),
+                  if (usingCloud) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('Gemini Free'),
+                          selected: prefs.preferredCloudAiProvider != 'groq',
+                          onSelected: (_) => ref
+                              .read(preferencesProvider.notifier)
+                              .update(
+                                prefs.copyWith(
+                                  preferredCloudAiProvider: 'gemini',
+                                ),
+                              ),
+                        ),
+                        ChoiceChip(
+                          label: const Text('Groq Free'),
+                          selected: prefs.preferredCloudAiProvider == 'groq',
+                          onSelected: (_) => ref
+                              .read(preferencesProvider.notifier)
+                              .update(
+                                prefs.copyWith(
+                                  preferredCloudAiProvider: 'groq',
+                                ),
+                              ),
+                        ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
                     runSpacing: 6,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      OutlinedButton.icon(
+                      FilledButton.tonalIcon(
                         onPressed: (_generating || _importingFile)
                             ? null
                             : _importStudyFile,
                         icon: const Icon(Icons.upload_file_rounded),
                         label: Text(
-                          _importingFile ? 'Importing...' : 'Import PDF / File',
+                          _importingFile ? 'Scanning...' : 'Import PDF / File',
                         ),
                       ),
+                      FilterChip(
+                        label: const Text('Auto-Generate on Upload'),
+                        selected: _autoGenerateOnImport,
+                        onSelected: (v) =>
+                            setState(() => _autoGenerateOnImport = v),
+                      ),
+                      if (!_setupExpanded)
+                        OutlinedButton.icon(
+                          onPressed: () =>
+                              setState(() => _setupExpanded = true),
+                          icon: const Icon(Icons.tune_rounded, size: 16),
+                          label: const Text('Edit Setup'),
+                        ),
                       if (_sourceCtrl.text.isNotEmpty ||
                           _importedFileLabel != null)
                         TextButton(
@@ -595,6 +703,7 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                               : () => setState(() {
                                   _sourceCtrl.clear();
                                   _importedFileLabel = null;
+                                  _setupExpanded = true;
                                 }),
                           child: const Text('Clear'),
                         ),
@@ -608,236 +717,249 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                         ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _titleCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Reviewer / Quiz Title',
-                      hintText: 'e.g., IT315 Module 6 Reviewer',
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _sourceCtrl,
-                    maxLines: 5,
-                    decoration: const InputDecoration(
-                      labelText: 'Source Notes / Extracted File Text',
-                      hintText:
-                          'Upload a PDF, DOCX, PPTX, TXT or paste notes/code to generate flashcards & interactive quizzes...',
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'What to Generate',
-                    style: Theme.of(context).textTheme.labelMedium,
-                  ),
-                  const SizedBox(height: 6),
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(
-                        value: 'reviewer_and_quiz',
-                        label: Text('Both'),
-                        icon: Icon(Icons.auto_awesome_rounded, size: 16),
-                      ),
-                      ButtonSegment(
-                        value: 'quiz_only',
-                        label: Text('Quiz Only'),
-                        icon: Icon(Icons.quiz_rounded, size: 16),
-                      ),
-                      ButtonSegment(
-                        value: 'reviewer_only',
-                        label: Text('Reviewer'),
-                        icon: Icon(Icons.menu_book_rounded, size: 16),
-                      ),
-                    ],
-                    selected: {_outputMode},
-                    onSelectionChanged: (s) =>
-                        setState(() => _outputMode = s.first),
-                  ),
-                  if (_outputMode != 'reviewer_only') ...[
-                    const SizedBox(height: 14),
-                    Row(
+                  AnimatedCrossFade(
+                    duration: const Duration(milliseconds: 240),
+                    crossFadeState: _setupExpanded
+                        ? CrossFadeState.showFirst
+                        : CrossFadeState.showSecond,
+                    secondChild: const SizedBox.shrink(),
+                    firstChild: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _titleCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Reviewer / Quiz Title',
+                            hintText: 'e.g., IT315 Module 6 Reviewer',
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _sourceCtrl,
+                          maxLines: 5,
+                          decoration: const InputDecoration(
+                            labelText: 'Source Notes / Extracted File Text',
+                            hintText:
+                                'Upload a PDF, DOCX, PPTX, TXT or paste notes/code to generate flashcards & interactive quizzes...',
+                          ),
+                        ),
+                        const SizedBox(height: 14),
                         Text(
-                          'Number of Quiz Items (1–50)',
+                          'What to Generate',
                           style: Theme.of(context).textTheme.labelMedium,
                         ),
-                        const Spacer(),
-                        SizedBox(
-                          width: 78,
-                          child: TextField(
-                            controller: _countCtrl,
-                            keyboardType: TextInputType.number,
-                            textAlign: TextAlign.center,
-                            decoration: const InputDecoration(
-                              isDense: true,
-                              contentPadding: EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 8,
+                        const SizedBox(height: 6),
+                        SegmentedButton<String>(
+                          segments: const [
+                            ButtonSegment(
+                              value: 'reviewer_and_quiz',
+                              label: Text('Both'),
+                              icon: Icon(Icons.auto_awesome_rounded, size: 16),
+                            ),
+                            ButtonSegment(
+                              value: 'quiz_only',
+                              label: Text('Quiz Only'),
+                              icon: Icon(Icons.quiz_rounded, size: 16),
+                            ),
+                            ButtonSegment(
+                              value: 'reviewer_only',
+                              label: Text('Reviewer'),
+                              icon: Icon(Icons.menu_book_rounded, size: 16),
+                            ),
+                          ],
+                          selected: {_outputMode},
+                          onSelectionChanged: (s) =>
+                              setState(() => _outputMode = s.first),
+                        ),
+                        if (_outputMode != 'reviewer_only') ...[
+                          const SizedBox(height: 14),
+                          Row(
+                            children: [
+                              Text(
+                                'Number of Quiz Items (1–50)',
+                                style: Theme.of(context).textTheme.labelMedium,
+                              ),
+                              const Spacer(),
+                              SizedBox(
+                                width: 78,
+                                child: TextField(
+                                  controller: _countCtrl,
+                                  keyboardType: TextInputType.number,
+                                  textAlign: TextAlign.center,
+                                  decoration: const InputDecoration(
+                                    isDense: true,
+                                    contentPadding: EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 8,
+                                    ),
+                                  ),
+                                  onChanged: (v) {
+                                    final parsed = int.tryParse(v.trim());
+                                    if (parsed != null &&
+                                        parsed >= 1 &&
+                                        parsed <= 50) {
+                                      setState(() => _questionCount = parsed);
+                                    }
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final preset in const [5, 10, 15, 20, 30])
+                                ChoiceChip(
+                                  label: Text('$preset items'),
+                                  selected: _questionCount == preset,
+                                  onSelected: (_) => _setQuestionCount(preset),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            'Question Types (Pick one, several, or All)',
+                            style: Theme.of(context).textTheme.labelMedium,
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              FilterChip(
+                                label: const Text('All Together'),
+                                selected:
+                                    _selectedTypes.length == _typeLabels.length,
+                                onSelected: (all) {
+                                  setState(() {
+                                    _selectedTypes = all
+                                        ? _typeLabels.keys.toSet()
+                                        : {'multiple_choice'};
+                                  });
+                                },
+                              ),
+                              for (final entry in _typeLabels.entries)
+                                FilterChip(
+                                  avatar: entry.key == 'code_quiz'
+                                      ? const Icon(Icons.code_rounded, size: 16)
+                                      : null,
+                                  label: Text(entry.value),
+                                  selected: _selectedTypes.contains(entry.key),
+                                  onSelected: (on) {
+                                    setState(() {
+                                      if (on) {
+                                        _selectedTypes.add(entry.key);
+                                      } else if (_selectedTypes.length > 1) {
+                                        _selectedTypes.remove(entry.key);
+                                      }
+                                    });
+                                  },
+                                ),
+                            ],
+                          ),
+                          AnimatedCrossFade(
+                            duration: const Duration(milliseconds: 220),
+                            crossFadeState: showCodeLang
+                                ? CrossFadeState.showFirst
+                                : CrossFadeState.showSecond,
+                            firstChild: Padding(
+                              padding: const EdgeInsets.only(top: 10),
+                              child: DropdownButtonFormField<String>(
+                                initialValue: _codeLanguage,
+                                decoration: const InputDecoration(
+                                  labelText: 'Code Quiz Language',
+                                  prefixIcon: Icon(Icons.terminal_rounded),
+                                ),
+                                items: _codeLanguages
+                                    .map(
+                                      (lang) => DropdownMenuItem(
+                                        value: lang,
+                                        child: Text(
+                                          lang == 'auto'
+                                              ? 'Auto-detect from notes'
+                                              : lang,
+                                        ),
+                                      ),
+                                    )
+                                    .toList(),
+                                onChanged: (v) =>
+                                    setState(() => _codeLanguage = v ?? 'auto'),
                               ),
                             ),
-                            onChanged: (v) {
-                              final parsed = int.tryParse(v.trim());
-                              if (parsed != null &&
-                                  parsed >= 1 &&
-                                  parsed <= 50) {
-                                setState(() => _questionCount = parsed);
-                              }
-                            },
+                            secondChild: const SizedBox.shrink(),
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final preset in const [5, 10, 15, 20, 30])
-                          ChoiceChip(
-                            label: Text('$preset items'),
-                            selected: _questionCount == preset,
-                            onSelected: (_) => _setQuestionCount(preset),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                      'Question Types (Pick one, several, or All)',
-                      style: Theme.of(context).textTheme.labelMedium,
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        FilterChip(
-                          label: const Text('All Together'),
-                          selected:
-                              _selectedTypes.length == _typeLabels.length,
-                          onSelected: (all) {
-                            setState(() {
-                              _selectedTypes = all
-                                  ? _typeLabels.keys.toSet()
-                                  : {'multiple_choice'};
-                            });
-                          },
-                        ),
-                        for (final entry in _typeLabels.entries)
-                          FilterChip(
-                            avatar: entry.key == 'code_quiz'
-                                ? const Icon(Icons.code_rounded, size: 16)
-                                : null,
-                            label: Text(entry.value),
-                            selected: _selectedTypes.contains(entry.key),
-                            onSelected: (on) {
-                              setState(() {
-                                if (on) {
-                                  _selectedTypes.add(entry.key);
-                                } else if (_selectedTypes.length > 1) {
-                                  _selectedTypes.remove(entry.key);
-                                }
-                              });
-                            },
-                          ),
-                      ],
-                    ),
-                    AnimatedCrossFade(
-                      duration: const Duration(milliseconds: 220),
-                      crossFadeState: showCodeLang
-                          ? CrossFadeState.showFirst
-                          : CrossFadeState.showSecond,
-                      firstChild: Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: DropdownButtonFormField<String>(
-                          initialValue: _codeLanguage,
-                          decoration: const InputDecoration(
-                            labelText: 'Code Quiz Language',
-                            prefixIcon: Icon(Icons.terminal_rounded),
-                          ),
-                          items: _codeLanguages
-                              .map(
-                                (lang) => DropdownMenuItem(
-                                  value: lang,
-                                  child: Text(
-                                    lang == 'auto'
-                                        ? 'Auto-detect from notes'
-                                        : lang,
-                                  ),
+                        ],
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                initialValue: _difficulty,
+                                decoration: const InputDecoration(
+                                  labelText: 'Difficulty',
                                 ),
-                              )
-                              .toList(),
-                          onChanged: (v) =>
-                              setState(() => _codeLanguage = v ?? 'auto'),
+                                items: const [
+                                  DropdownMenuItem(
+                                    value: 'easy',
+                                    child: Text('Easy'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'medium',
+                                    child: Text('Medium'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'hard',
+                                    child: Text('Hard'),
+                                  ),
+                                ],
+                                onChanged: (v) =>
+                                    setState(() => _difficulty = v ?? 'medium'),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                initialValue: _language,
+                                decoration: const InputDecoration(
+                                  labelText: 'Language',
+                                ),
+                                items: const [
+                                  DropdownMenuItem(
+                                    value: 'en',
+                                    child: Text('English'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'fil',
+                                    child: Text('Filipino / Taglish'),
+                                  ),
+                                ],
+                                onChanged: (v) =>
+                                    setState(() => _language = v ?? 'en'),
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                      secondChild: const SizedBox.shrink(),
+                        if (_outputMode != 'reviewer_only') ...[
+                          const SizedBox(height: 8),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            value: _instantCheck,
+                            onChanged: (v) =>
+                                setState(() => _instantCheck = v),
+                            title: const Text('Instant Check Mode'),
+                            subtitle: Text(
+                              _instantCheck
+                                  ? 'Reveals whether each answer is right immediately'
+                                  : 'Exam Mode: answer everything first, then Submit Quiz',
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                  ],
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          initialValue: _difficulty,
-                          decoration: const InputDecoration(
-                            labelText: 'Difficulty',
-                          ),
-                          items: const [
-                            DropdownMenuItem(
-                              value: 'easy',
-                              child: Text('Easy'),
-                            ),
-                            DropdownMenuItem(
-                              value: 'medium',
-                              child: Text('Medium'),
-                            ),
-                            DropdownMenuItem(
-                              value: 'hard',
-                              child: Text('Hard'),
-                            ),
-                          ],
-                          onChanged: (v) =>
-                              setState(() => _difficulty = v ?? 'medium'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          initialValue: _language,
-                          decoration: const InputDecoration(
-                            labelText: 'Language',
-                          ),
-                          items: const [
-                            DropdownMenuItem(
-                              value: 'en',
-                              child: Text('English'),
-                            ),
-                            DropdownMenuItem(
-                              value: 'fil',
-                              child: Text('Filipino / Taglish'),
-                            ),
-                          ],
-                          onChanged: (v) =>
-                              setState(() => _language = v ?? 'en'),
-                        ),
-                      ),
-                    ],
                   ),
-                  if (_outputMode != 'reviewer_only') ...[
-                    const SizedBox(height: 8),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: _instantCheck,
-                      onChanged: (v) => setState(() => _instantCheck = v),
-                      title: const Text('Instant Check Mode'),
-                      subtitle: Text(
-                        _instantCheck
-                            ? 'Reveals whether each answer is right immediately'
-                            : 'Exam Mode: answer everything first, then Submit Quiz',
-                      ),
-                    ),
-                  ],
                   const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,

@@ -74,9 +74,15 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      existing == null ? 'New Deadline / Task' : 'Edit Task',
-                      style: Theme.of(ctx).textTheme.titleLarge,
+                    FuturisticDialogHeader(
+                      icon: existing == null
+                          ? Icons.add_task_rounded
+                          : Icons.edit_calendar_rounded,
+                      title: existing == null
+                          ? 'New Deadline / Task'
+                          : 'Edit Task',
+                      subtitle: 'SmartPriority scores deadlines automatically',
+                      accent: AppColors.cyan,
                     ),
                     const SizedBox(height: 12),
                     TextField(
@@ -84,6 +90,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                       decoration: const InputDecoration(
                         labelText: 'Title *',
                         hintText: 'e.g., CS 101 Lab Report (English/Taglish supported)',
+                        prefixIcon: Icon(Icons.title_rounded),
                       ),
                     ),
                     const SizedBox(height: 10),

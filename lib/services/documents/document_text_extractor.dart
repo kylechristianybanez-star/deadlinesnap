@@ -121,14 +121,41 @@ class DocumentTextExtractor {
     );
   }
 
-  static String _normalizeWhitespace(String input) {
-    return input
+  static String _normalizeWhitespace(String input, {bool isPdf = false}) {
+    final cleaned = isPdf ? _repairSpacedPdfGlyphs(input) : input;
+    return cleaned
         .replaceAll('\r\n', '\n')
         .replaceAll('\r', '\n')
         .replaceAll(RegExp(r'[ \t\u00A0]+'), ' ')
         .replaceAll(RegExp(r' *\n *'), '\n')
         .replaceAll(RegExp(r'\n{3,}'), '\n\n')
         .trim();
+  }
+
+  /// Repairs PDFs that position individual characters with single spaces
+  /// (e.g. `I L O 1 .   B l a d e` -> `ILO1. Blade`).
+  static String _repairSpacedPdfGlyphs(String input) {
+    final lines = input.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n');
+    final out = <String>[];
+    for (final line in lines) {
+      final tokens = line.trim().split(RegExp(r'\s+'));
+      if (tokens.length >= 6) {
+        final singleChars = tokens.where((t) => t.length == 1).length;
+        if (singleChars / tokens.length >= 0.65) {
+          // Preserve double+ spaces as word separators; collapse single spaces
+          // between adjacent glyphs.
+          var fixed = line.replaceAll(RegExp(r' {2,}'), '\u0000');
+          fixed = fixed.replaceAllMapped(
+            RegExp(r'(?<=\S) (?=\S)'),
+            (_) => '',
+          );
+          out.add(fixed.replaceAll('\u0000', ' ').trim());
+          continue;
+        }
+      }
+      out.add(line);
+    }
+    return out.join('\n');
   }
 
   static DocumentExtractionResult _extractPlainText(
@@ -399,7 +426,7 @@ class DocumentTextExtractor {
       buffer.write('\n');
     }
 
-    final normalized = _normalizeWhitespace(buffer.toString());
+    final normalized = _normalizeWhitespace(buffer.toString(), isPdf: true);
     final nonSpaceLen = normalized.replaceAll(RegExp(r'\s+'), '').length;
     if (nonSpaceLen < 15) {
       final encrypted = raw.contains('/Encrypt');
@@ -533,8 +560,12 @@ class DocumentTextExtractor {
     final len = stream.length;
     var inTextObject = false;
     var activeFont = '';
+    var currentFontSize = 12.0;
     double? lastY;
+    var currentX = 0.0;
     var currentY = 0.0;
+    var lastEndX = 0.0;
+    var lastCharCount = 0;
     final operands = <_PdfToken>[];
 
     bool isWhitespace(int c) =>
@@ -640,6 +671,7 @@ class DocumentTextExtractor {
 
       if (word == 'BT') {
         inTextObject = true;
+        currentX = 0.0;
         currentY = 0.0;
         operands.clear();
         continue;
@@ -647,7 +679,6 @@ class DocumentTextExtractor {
       if (word == 'ET') {
         inTextObject = false;
         operands.clear();
-        out.write(' ');
         continue;
       }
       if (!inTextObject) continue;
@@ -660,9 +691,19 @@ class DocumentTextExtractor {
 
       final activeMap = fontNameToCMap[activeFont];
 
+      void appendRendered(String s) {
+        if (s.isEmpty) return;
+        out.write(s);
+        lastEndX = currentX;
+        lastCharCount = s.length;
+      }
+
       switch (word) {
         case 'Tf':
           for (int k = operands.length - 1; k >= 0; k--) {
+            if (operands[k].numVal != null && operands[k].numVal! > 0) {
+              currentFontSize = operands[k].numVal!.clamp(4.0, 72.0);
+            }
             if (operands[k].nameVal != null) {
               activeFont = operands[k].nameVal!;
               break;
@@ -671,7 +712,7 @@ class DocumentTextExtractor {
           operands.clear();
         case 'Tj':
           if (operands.isNotEmpty && operands.last.rawBytes != null) {
-            out.write(
+            appendRendered(
               _decodePdfBytes(
                 operands.last.rawBytes!,
                 activeMap: activeMap,
@@ -683,7 +724,7 @@ class DocumentTextExtractor {
         case "'":
           out.write('\n');
           if (operands.isNotEmpty && operands.last.rawBytes != null) {
-            out.write(
+            appendRendered(
               _decodePdfBytes(
                 operands.last.rawBytes!,
                 activeMap: activeMap,
@@ -695,7 +736,7 @@ class DocumentTextExtractor {
         case '"':
           out.write('\n');
           if (operands.isNotEmpty && operands.last.rawBytes != null) {
-            out.write(
+            appendRendered(
               _decodePdfBytes(
                 operands.last.rawBytes!,
                 activeMap: activeMap,
@@ -706,9 +747,10 @@ class DocumentTextExtractor {
           operands.clear();
         case 'TJ':
           if (operands.isNotEmpty && operands.last.arrayItems != null) {
+            final tjBuf = StringBuffer();
             for (final item in operands.last.arrayItems!) {
               if (item.rawBytes != null) {
-                out.write(
+                tjBuf.write(
                   _decodePdfBytes(
                     item.rawBytes!,
                     activeMap: activeMap,
@@ -716,28 +758,51 @@ class DocumentTextExtractor {
                   ),
                 );
               } else if (item.numVal != null && item.numVal! < -180) {
-                out.write(' ');
+                tjBuf.write(' ');
               }
             }
+            appendRendered(tjBuf.toString());
           }
           operands.clear();
         case 'Td':
         case 'TD':
         case 'Tm':
-          final dyOrY = operands.isNotEmpty ? (operands.last.numVal ?? 0) : 0.0;
-          final nextY = word == 'Tm'
-              ? (operands.isNotEmpty ? dyOrY : currentY)
-              : currentY + dyOrY;
-          if (lastY != null && (nextY - lastY).abs() > 2.0) {
+          final numOps = operands
+              .where((o) => o.numVal != null)
+              .map((o) => o.numVal!)
+              .toList();
+          final double txOrX = numOps.length >= 2
+              ? numOps[numOps.length - 2]
+              : 0.0;
+          final double tyOrY = numOps.isNotEmpty ? numOps.last : 0.0;
+          final double nextX = word == 'Tm' ? txOrX : currentX + txOrX;
+          final double nextY = word == 'Tm' ? tyOrY : currentY + tyOrY;
+          final lineThreshold = (currentFontSize * 0.45).clamp(2.0, 20.0);
+
+          if (lastY != null && (nextY - lastY).abs() > lineThreshold) {
             out.write('\n');
-          } else if (out.isNotEmpty) {
-            out.write(' ');
+            lastCharCount = 0;
+          } else if (lastY != null && out.isNotEmpty && lastCharCount > 0) {
+            if (lastCharCount <= 1) {
+              if ((nextX - lastEndX) > (currentFontSize * 0.72) ||
+                  nextX < lastEndX - currentFontSize) {
+                out.write(' ');
+              }
+            } else {
+              final estEnd =
+                  lastEndX + (lastCharCount * currentFontSize * 0.36);
+              if (nextX > estEnd || nextX < lastEndX - currentFontSize) {
+                out.write(' ');
+              }
+            }
           }
+          currentX = nextX;
           currentY = nextY;
           lastY = nextY;
           operands.clear();
         case 'T*':
           out.write('\n');
+          lastCharCount = 0;
           operands.clear();
         default:
           operands.clear();

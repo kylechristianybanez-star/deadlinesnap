@@ -49,7 +49,12 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
-          title: const Text('Add Schedule Block'),
+          title: const FuturisticDialogHeader(
+            icon: Icons.calendar_month_rounded,
+            title: 'Add Schedule Block',
+            subtitle: 'SmartConflict & FreeTimePlanner aware',
+            accent: AppColors.violetSoft,
+          ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -59,12 +64,16 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                   decoration: const InputDecoration(
                     labelText: 'Class / Event Title *',
                     hintText: 'e.g., CS 101 Lecture',
+                    prefixIcon: Icon(Icons.class_rounded),
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 TextField(
                   controller: roomCtrl,
-                  decoration: const InputDecoration(labelText: 'Room / Link'),
+                  decoration: const InputDecoration(
+                    labelText: 'Room / Link',
+                    prefixIcon: Icon(Icons.location_on_outlined),
+                  ),
                 ),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<int>(

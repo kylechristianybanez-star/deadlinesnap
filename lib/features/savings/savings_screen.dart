@@ -36,7 +36,12 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
-          title: const Text('New Savings Goal / Envelope'),
+          title: const FuturisticDialogHeader(
+            icon: Icons.savings_rounded,
+            title: 'New Savings Goal',
+            subtitle: 'Track cash allocations visually',
+            accent: AppColors.cyan,
+          ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -46,23 +51,26 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                   decoration: const InputDecoration(
                     labelText: 'Goal Name *',
                     hintText: 'e.g., Thesis Printing Fund',
+                    prefixIcon: Icon(Icons.flag_rounded),
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 TextField(
                   controller: targetCtrl,
                   keyboardType: TextInputType.number,
                   decoration: const InputDecoration(
                     labelText: 'Target Amount (PHP) *',
                     hintText: 'e.g., 2500.00',
+                    prefixText: '₱ ',
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 TextField(
                   controller: weeklyCtrl,
                   keyboardType: TextInputType.number,
                   decoration: const InputDecoration(
                     labelText: 'Weekly Plan (PHP)',
+                    prefixText: '₱ ',
                   ),
                 ),
                 CheckboxListTile(
@@ -131,18 +139,43 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
     final amtCtrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(
-          isDeposit ? 'Add to ${goal.name}' : 'Withdraw from ${goal.name}',
-        ),
-        content: TextField(
-          controller: amtCtrl,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(
-            labelText: 'Amount (PHP)',
-            hintText: '0.00',
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          title: FuturisticDialogHeader(
+            icon: isDeposit
+                ? Icons.add_card_rounded
+                : Icons.remove_circle_outline_rounded,
+            title: isDeposit ? 'Add to ${goal.name}' : 'Withdraw from ${goal.name}',
+            subtitle: 'Saved: ${AppStrings.formatPhpFromCentavos(goal.savedCentavos)}',
+            accent: isDeposit ? AppColors.emerald : AppColors.amber,
           ),
-        ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: amtCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Amount (PHP)',
+                  hintText: '0.00',
+                  prefixText: '₱ ',
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final preset in const [50, 100, 250, 500, 1000])
+                    ActionChip(
+                      label: Text('₱$preset'),
+                      onPressed: () => setS(() => amtCtrl.text = '$preset'),
+                    ),
+                ],
+              ),
+            ],
+          ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -158,6 +191,7 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
             child: const Text('Confirm'),
           ),
         ],
+      ),
       ),
     );
 
