@@ -28,7 +28,7 @@ Original files in `assets/donations/` MUST remain unmodified, excluded from Git 
 | **Phase 5** | Capture, OCR, Voice, Documents & Hybrid Multi-AI engine + gateways (#1–10, #88–96, AI docs) | `DONE` | `flutter analyze` 0 issues; 30/30 total tests passed |
 | **Phase 6** | Optional Supabase Auth, Sync, Groups, Security, UX & Support modules (#78–87, #97–150) | `DONE` | `flutter analyze` 0 issues; 36/36 total tests passed; 0 placeholders |
 | **Phase 7** | Official Website, PWA configuration & Playwright E2E verification | `DONE` | `tsc --noEmit`, `vite build`, Playwright Chrome E2E passed (Desktop/Mobile/152-search/SPA/0 errors) |
-| **Phase 8** | Comprehensive audits, signed/verified release builds & final documentation suite | `IN_PROGRESS` | — |
+| **Phase 8** | Comprehensive audits, signed/verified release builds & final documentation suite | `DONE` | `flutter analyze` 0 issues; 36/36 tests; `build\web` + `app-release.apk` (116.0 MB, `apksigner` v2 verified); 0 donation leaks |
 
 ---
 
@@ -40,7 +40,7 @@ Original files in `assets/donations/` MUST remain unmodified, excluded from Git 
 - **Browsers:** Chrome (`C:\Program Files\Google\Chrome\Application\chrome.exe`), Edge (`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`)
 - **Installed User-Space SDKs:**
   - Flutter SDK (`stable`, `3.50.1`, Dart `3.14.0`): `C:\Users\iCon\dev\flutter`
-  - Eclipse Temurin JDK 17 (`17.0.21.1+2`): `C:\Users\iCon\dev\jdk-17`
+  - Eclipse Temurin JDK 21 (`21.0.13.1+2`, active for AGP 9.3.1): `C:\Users\iCon\dev\jdk-21` (JDK 17 also at `C:\Users\iCon\dev\jdk-17`)
   - Android SDK (`platforms;android-36`, `platforms;android-35`, `build-tools;36.0.0`, `build-tools;35.0.0`, `platform-tools`, all licenses accepted): `C:\Users\iCon\AppData\Local\Android\Sdk`
 
 ---
