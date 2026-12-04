@@ -1,35 +1,57 @@
 {
-    "name": "deadlinesnap",
-    "short_name": "deadlinesnap",
-    "start_url": ".",
-    "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
-    "prefer_related_applications": false,
-    "icons": [
-        {
-            "src": "icons/Icon-192.png",
-            "sizes": "192x192",
-            "type": "image/png"
-        },
-        {
-            "src": "icons/Icon-512.png",
-            "sizes": "512x512",
-            "type": "image/png"
-        },
-        {
-            "src": "icons/Icon-maskable-192.png",
-            "sizes": "192x192",
-            "type": "image/png",
-            "purpose": "maskable"
-        },
-        {
-            "src": "icons/Icon-maskable-512.png",
-            "sizes": "512x512",
-            "type": "image/png",
-            "purpose": "maskable"
-        }
-    ]
+  "name": "DeadlineSnap — Student Life OS",
+  "short_name": "DeadlineSnap",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#080C18",
+  "theme_color": "#080C18",
+  "description": "Offline-first Student Life OS for deadlines, schedules, local OCR/PDF tools, and exact Philippine peso recordkeeping.",
+  "orientation": "any",
+  "prefer_related_applications": false,
+  "shortcuts": [
+    {
+      "name": "Scan Announcement",
+      "short_name": "Scan",
+      "url": "/#/snap/announcement"
+    },
+    {
+      "name": "Tasks & Deadlines",
+      "short_name": "Tasks",
+      "url": "/#/academic/tasks"
+    },
+    {
+      "name": "Finance Ledger",
+      "short_name": "Finance",
+      "url": "/#/finance/reports"
+    },
+    {
+      "name": "Safe Calculator",
+      "short_name": "Calc",
+      "url": "/#/calculator"
+    }
+  ],
+  "icons": [
+    {
+      "src": "icons/Icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/Icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/Icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "icons/Icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
 }

@@ -27,8 +27,8 @@ Original files in `assets/donations/` MUST remain unmodified, excluded from Git 
 | **Phase 4** | Finance, Savings & Safe Calculator modules (#42–77) | `DONE` | `flutter analyze` 0 issues; 20/20 total tests passed |
 | **Phase 5** | Capture, OCR, Voice, Documents & Hybrid Multi-AI engine + gateways (#1–10, #88–96, AI docs) | `DONE` | `flutter analyze` 0 issues; 30/30 total tests passed |
 | **Phase 6** | Optional Supabase Auth, Sync, Groups, Security, UX & Support modules (#78–87, #97–150) | `DONE` | `flutter analyze` 0 issues; 36/36 total tests passed; 0 placeholders |
-| **Phase 7** | Official Website, PWA configuration & Playwright E2E verification | `IN_PROGRESS` | — |
-| **Phase 8** | Comprehensive audits, signed/verified release builds & final documentation suite | `PENDING` | — |
+| **Phase 7** | Official Website, PWA configuration & Playwright E2E verification | `DONE` | `tsc --noEmit`, `vite build`, Playwright Chrome E2E passed (Desktop/Mobile/152-search/SPA/0 errors) |
+| **Phase 8** | Comprehensive audits, signed/verified release builds & final documentation suite | `IN_PROGRESS` | — |
 
 ---
 

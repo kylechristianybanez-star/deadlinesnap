@@ -1,0 +1,14 @@
+{
+  "version": "1.0.0+1",
+  "releasedAt": "2026-12-04",
+  "webAppPath": "/app/",
+  "androidApk": {
+    "available": false,
+    "signingStatus": "awaiting-owner-keystore",
+    "url": "",
+    "sha256": "",
+    "sizeBytes": 0,
+    "note": "Owner release keystore signing and GitHub Releases upload pending owner approval."
+  },
+  "donationQrsEnabled": false
+}
