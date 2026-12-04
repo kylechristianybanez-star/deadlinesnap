@@ -56,8 +56,11 @@ async function run() {
     }
 
     const bodyText = await page.textContent("body");
-    if (!bodyText?.includes("APK Pending Owner Release Signing")) {
-      throw new Error("Missing honest APK pending signing state");
+    if (!bodyText?.includes("Download Release APK")) {
+      throw new Error("Missing Download Release APK button");
+    }
+    if (!bodyText?.includes("EAF61CC34E546BB6B117A19E5EE379994050B19C0EA1F154C375063750D156DD")) {
+      throw new Error("Missing APK SHA-256 checksum on page");
     }
     if (!bodyText?.includes("Add to Home Screen")) {
       throw new Error("Missing iPhone/iPad Safari Add to Home Screen guide");
