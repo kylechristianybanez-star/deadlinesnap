@@ -7,11 +7,14 @@ import '../features/academic/tasks_screen.dart';
 import '../features/calculator/calculator_screens.dart';
 import '../features/documents/documents_screens.dart';
 import '../features/finance/finance_screens.dart';
+import '../features/groups/groups_screen.dart';
 import '../features/home/home_dashboard_screen.dart';
 import '../features/learning/learning_screens.dart';
+import '../features/profile/profile_screens.dart';
 import '../features/savings/savings_screen.dart';
 import '../features/schedule/schedule_screens.dart';
 import '../features/search/smart_search_screen.dart';
+import '../features/security/security_screens.dart';
 import '../features/snap/snap_screens.dart';
 import '../features/startup/not_found_screen.dart';
 import '../features/startup/startup_flow.dart';
@@ -262,10 +265,7 @@ GoRouter createAppRouter({String initialLocation = AppRoutes.splash}) {
                   ),
                   GoRoute(
                     path: 'groups',
-                    builder: (_, _) => const _ModulePlaceholderView(
-                      title: 'Groups, GroupFund & PeerSync',
-                      subtitle: 'Module route /academic/groups',
-                    ),
+                    builder: (_, _) => const GroupsScreen(),
                   ),
                   GoRoute(
                     path: 'notes',
@@ -520,26 +520,47 @@ GoRouter createAppRouter({String initialLocation = AppRoutes.splash}) {
                   ],
                 ),
                 routes: [
-                  for (final sub in [
-                    ('settings', 'Application & Hybrid AI Settings'),
-                    ('appearance', 'Theme, Accessibility & Dashboard'),
-                    ('notifications', 'Notification Settings & Quiet Hours'),
-                    ('security', 'App Lock, Permissions & Data Deletion'),
-                    ('backup', 'Local & Cloud Backup'),
-                    ('sync', 'SmartSync & SyncGuard'),
-                    ('account', 'Guest Mode & Optional Account'),
-                    ('help', 'Help Center, User Guide & Feedback'),
-                    ('legal', 'Privacy Policy & Terms'),
-                    ('support', 'Support DeadlineSnap (Adults Only)'),
-                    ('about', 'About, Licenses & Updates'),
-                  ])
-                    GoRoute(
-                      path: sub.$1,
-                      builder: (_, _) => _ModulePlaceholderView(
-                        title: sub.$2,
-                        subtitle: 'Module route /profile/${sub.$1}',
-                      ),
-                    ),
+                  GoRoute(
+                    path: 'settings',
+                    builder: (_, _) => const SettingsAndAiScreen(),
+                  ),
+                  GoRoute(
+                    path: 'appearance',
+                    builder: (_, _) => const AppearanceScreen(),
+                  ),
+                  GoRoute(
+                    path: 'notifications',
+                    builder: (_, _) => const NotificationsScreen(),
+                  ),
+                  GoRoute(
+                    path: 'security',
+                    builder: (_, _) => const SecurityScreen(),
+                  ),
+                  GoRoute(
+                    path: 'backup',
+                    builder: (_, _) => const BackupScreen(),
+                  ),
+                  GoRoute(path: 'sync', builder: (_, _) => const SyncScreen()),
+                  GoRoute(
+                    path: 'account',
+                    builder: (_, _) => const AccountScreen(),
+                  ),
+                  GoRoute(
+                    path: 'help',
+                    builder: (_, _) => const HelpCenterScreen(),
+                  ),
+                  GoRoute(
+                    path: 'legal',
+                    builder: (_, _) => const LegalPrivacyScreen(),
+                  ),
+                  GoRoute(
+                    path: 'support',
+                    builder: (_, _) => const SupportDeadlineSnapScreen(),
+                  ),
+                  GoRoute(
+                    path: 'about',
+                    builder: (_, _) => const AboutAndUpdatesScreen(),
+                  ),
                 ],
               ),
             ],
@@ -548,24 +569,4 @@ GoRouter createAppRouter({String initialLocation = AppRoutes.splash}) {
       ),
     ],
   );
-}
-
-class _ModulePlaceholderView extends StatelessWidget {
-  const _ModulePlaceholderView({required this.title, required this.subtitle});
-
-  final String title;
-  final String subtitle;
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(title)),
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(subtitle, textAlign: TextAlign.center),
-        ),
-      ),
-    );
-  }
 }

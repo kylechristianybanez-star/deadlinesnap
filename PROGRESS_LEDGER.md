@@ -25,9 +25,9 @@ Original files in `assets/donations/` MUST remain unmodified, excluded from Git 
 | **Phase 2** | Flutter scaffold, design system, localization (EN/FIL), GoRouter shell, SQLite + IndexedDB versioned storage & migrations | `DONE` | `flutter analyze` 0 issues; 6/6 storage/migration/shell tests passed |
 | **Phase 3** | Academic, Schedule & Learning modules (#11–41) | `DONE` | `flutter analyze` 0 issues; 11/11 tests passed |
 | **Phase 4** | Finance, Savings & Safe Calculator modules (#42–77) | `DONE` | `flutter analyze` 0 issues; 20/20 total tests passed |
-| **Phase 5** | Capture, OCR, Voice, Documents & Hybrid Multi-AI engine + gateways (#1–10, #88–96, AI docs) | `IN_PROGRESS` | — |
-| **Phase 6** | Optional Supabase Auth, Sync, Groups, Security, UX & Support modules (#78–87, #97–150) | `PENDING` | — |
-| **Phase 7** | Official Website, PWA configuration & Playwright E2E verification | `PENDING` | — |
+| **Phase 5** | Capture, OCR, Voice, Documents & Hybrid Multi-AI engine + gateways (#1–10, #88–96, AI docs) | `DONE` | `flutter analyze` 0 issues; 30/30 total tests passed |
+| **Phase 6** | Optional Supabase Auth, Sync, Groups, Security, UX & Support modules (#78–87, #97–150) | `DONE` | `flutter analyze` 0 issues; 36/36 total tests passed; 0 placeholders |
+| **Phase 7** | Official Website, PWA configuration & Playwright E2E verification | `IN_PROGRESS` | — |
 | **Phase 8** | Comprehensive audits, signed/verified release builds & final documentation suite | `PENDING` | — |
 
 ---
