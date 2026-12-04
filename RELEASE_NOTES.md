@@ -1,7 +1,14 @@
 # DeadlineSnap v1.0.0+1 — Release Notes
 
 **Release Date:** 2026-12-04  
-**Targets:** Android (`APK` built; `AAB` awaiting owner release keystore) & Web / Progressive Web App (Desktop + iPhone/iPad Safari Add to Home Screen)
+**Live Website:** https://deadlinesnap.pages.dev/  
+**Live Web App (PWA):** https://deadlinesnap.pages.dev/app/  
+**GitHub Release:** https://github.com/kylechristianybanez-star/deadlinesnap/releases/tag/v1.0.0  
+**Direct Signed APK:** https://github.com/kylechristianybanez-star/deadlinesnap/releases/download/v1.0.0/app-release.apk
+
+## Artifact Verification
+- **Android APK (`app-release.apk`):** `121,686,932` bytes (`116.0 MB`), owner-signed (`CN=DeadlineSnap, OU=Release, O=DeadlineSnap, L=Surigao, ST=Caraga, C=PH`, `apksigner` v2 verified), SHA-256 `EAF61CC34E546BB6B117A19E5EE379994050B19C0EA1F154C375063750D156DD`
+- **Android AAB (`app-release.aab`):** `90.9 MB`, owner-signed, SHA-256 `574540F1849CD5CED11DCBE79A20F6F384296D290675ECBC22EF05FABE4183FD`
 
 ## Highlights
 - **Complete 152-Module Student Life OS:** Unified 5-tab navigation (`Home`, `Academic`, `Snap`, `Finance`, `Profile`) plus desktop adaptive `NavigationRail` and searchable Tools Hub.

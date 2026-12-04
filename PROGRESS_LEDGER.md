@@ -46,7 +46,8 @@ Original files in `assets/donations/` MUST remain unmodified, excluded from Git 
 ---
 
 ## Open Blockers / Owner Decisions Needed Later
-1. **Release Keystore Signing (Android):** Owner must generate/provide private keystore (`android/key.properties` outside Git) before building an owner-signed production APK/AAB for public distribution.
-2. **Donation QR Authorization:** `ENABLE_AUTHORIZED_DONATION_QRS` remains `false` until explicit adult owner authorization.
-3. **Cloud Credentials & Public Deployment:** Optional Supabase project, Cloudflare Pages, and GitHub Releases remain unconfigured/unpublished until owner approval.
-4. **Physical Hardware Testing:** Android phone & iPhone/iPad Safari physical device tests require user hardware access.
+1. **Owner Release Signing (Completed):** Private keystore generated outside Git at `C:\Users\iCon\keys\deadlinesnap-release.jks` (`android/key.properties` gitignored). Owner-signed APK (`EAF61CC34E546BB6B117A19E5EE379994050B19C0EA1F154C375063750D156DD`) & AAB (`574540F1849CD5CED11DCBE79A20F6F384296D290675ECBC22EF05FABE4183FD`) built and verified.
+2. **Public Deployment (Published):** GitHub Releases `v1.0.0` live at `https://github.com/kylechristianybanez-star/deadlinesnap/releases/tag/v1.0.0`; Cloudflare Pages live at `https://deadlinesnap.pages.dev/`.
+3. **Donation QR Authorization:** `ENABLE_AUTHORIZED_DONATION_QRS` remains `false` until explicit adult owner authorization.
+4. **Optional Cloud Credentials:** Optional Supabase project and adult-admin AI gateway secrets remain unconfigured (full Guest Mode active).
+5. **Physical Hardware Testing:** Android phone & iPhone/iPad Safari physical device tests require user hardware access.
