@@ -110,7 +110,7 @@ class SettingsAndAiScreen extends ConsumerWidget {
                 SegmentedButton<String>(
                   segments: const [
                     ButtonSegment(value: 'gemini', label: Text('Gemini Free')),
-                    ButtonSegment(value: 'groq', label: Text('Groq Llama')),
+                    ButtonSegment(value: 'groq', label: Text('Groq Free')),
                   ],
                   selected: {
                     prefs.preferredCloudAiProvider == 'groq'

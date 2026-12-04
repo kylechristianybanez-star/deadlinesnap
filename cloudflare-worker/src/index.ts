@@ -151,7 +151,7 @@ async function callGemini(
   | { kind: "error"; status: number; message: string }
 > {
   const res = await fetch(
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
     {
       method: "POST",
       headers: {
@@ -163,7 +163,7 @@ async function callGemini(
         contents: [{ role: "user", parts: [{ text: sourceText }] }],
         generationConfig: {
           responseMimeType: "application/json",
-          maxOutputTokens: 1024,
+          maxOutputTokens: 2048,
           temperature: 0.2,
         },
       }),
@@ -175,7 +175,21 @@ async function callGemini(
     return { kind: "error", status: 429, message: "Gemini rate limit reached." };
   }
   if (!res.ok) {
-    return { kind: "error", status: res.status, message: `Gemini HTTP ${res.status}` };
+    let detail = "";
+    try {
+      const errJson = (await res.json()) as { error?: { message?: string } };
+      const raw = String(errJson?.error?.message ?? "").trim();
+      if (raw) {
+        detail = raw.slice(0, 140);
+      }
+    } catch {
+      detail = "";
+    }
+    return {
+      kind: "error",
+      status: res.status,
+      message: `Gemini HTTP ${res.status}${detail ? `: ${detail}` : ""}`,
+    };
   }
 
   const data = (await res.json()) as {
@@ -223,9 +237,9 @@ async function callGroq(
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: "llama-3.1-8b-instant",
+      model: "qwen/qwen3.8-27b",
       response_format: { type: "json_object" },
-      max_tokens: 1024,
+      max_tokens: 2048,
       temperature: 0.2,
       messages: [
         { role: "system", content: systemPrompt },
@@ -359,20 +373,52 @@ export default {
     const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
 
     try {
-      const upstream =
+      let servedBy = provider;
+      let fallbackReason: string | undefined;
+      let upstream =
         provider === "gemini"
           ? await callGemini(apiKey.trim(), systemPrompt, sourceText, controller.signal)
           : await callGroq(apiKey.trim(), systemPrompt, sourceText, controller.signal);
 
-      clearTimeout(timer);
-
       if (upstream.kind === "safety") {
+        clearTimeout(timer);
         consecutiveFailures = 0;
         return jsonResponse(request, {
           safetyRefusal: true,
           message: upstream.message,
         });
       }
+
+      if (
+        provider === "gemini" &&
+        upstream.kind === "error" &&
+        env.GROQ_API_KEY &&
+        env.GROQ_API_KEY.trim()
+      ) {
+        const primaryError = upstream.message;
+        const groqRetry = await callGroq(
+          env.GROQ_API_KEY.trim(),
+          systemPrompt,
+          sourceText,
+          controller.signal,
+        );
+        if (groqRetry.kind === "safety") {
+          clearTimeout(timer);
+          consecutiveFailures = 0;
+          return jsonResponse(request, {
+            safetyRefusal: true,
+            message: groqRetry.message,
+          });
+        }
+        if (groqRetry.kind === "ok") {
+          upstream = groqRetry;
+          servedBy = "groq";
+          fallbackReason = primaryError;
+        }
+      }
+
+      clearTimeout(timer);
+
       if (upstream.kind === "error") {
         if (upstream.status >= 500) consecutiveFailures += 1;
         return jsonResponse(request, { error: upstream.message }, upstream.status);
@@ -389,7 +435,15 @@ export default {
       }
 
       consecutiveFailures = 0;
-      return jsonResponse(request, normalized, 200);
+      return jsonResponse(
+        request,
+        {
+          ...normalized,
+          servedBy,
+          ...(fallbackReason ? { fallbackReason } : {}),
+        },
+        200,
+      );
     } catch {
       clearTimeout(timer);
       consecutiveFailures += 1;

@@ -53,7 +53,7 @@ class AiProviderRegistry {
     ProviderSpec(
       id: 'gemini',
       displayName: 'Google Gemini (via Gateway)',
-      modelId: 'gemini-2.5-flash',
+      modelId: 'gemini-3.5-flash-lite',
       isCloud: true,
       isZeroCostEligible: true,
       termsNote: 'Free tier subject to Google AI terms, age/region rules & daily limits. Disabled until adult-admin verified.',
@@ -61,7 +61,7 @@ class AiProviderRegistry {
     ProviderSpec(
       id: 'groq',
       displayName: 'Groq (via Gateway)',
-      modelId: 'llama-3.1-8b-instant',
+      modelId: 'qwen/qwen3.8-27b',
       isCloud: true,
       isZeroCostEligible: true,
       termsNote: 'Free developer tier subject to rate limits & age eligibility. Disabled until adult-admin verified.',

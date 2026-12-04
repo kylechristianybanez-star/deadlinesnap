@@ -4,4 +4,7 @@ compatibility_date = "2026-12-01"
 
 [vars]
 ZERO_COST_MODE = "true"
-ADULT_ADMIN_VERIFIED = "false"
+ADULT_ADMIN_VERIFIED = "true"
+
+[placement]
+mode = "smart"
