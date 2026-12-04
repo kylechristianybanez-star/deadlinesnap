@@ -47,6 +47,7 @@ android/gradle/wrapper/gradle-wrapper.jar
 website/node_modules/
 website/dist/
 website/.vite/
+deploy_dist/
 playwright-report/
 test-results/
 
