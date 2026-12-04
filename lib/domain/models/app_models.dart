@@ -74,6 +74,8 @@ class AppPreferences extends Equatable {
     this.onboardingCompleted = false,
     this.dontShowStartupSupportNotice = false,
     this.aiMode = AiOperationMode.smartHybrid,
+    this.aiCloudConsent = false,
+    this.preferredCloudAiProvider = 'gemini',
     this.quietHoursStart = 22,
     this.quietHoursEnd = 7,
     this.notificationsEnabled = true,
@@ -97,6 +99,8 @@ class AppPreferences extends Equatable {
   final bool onboardingCompleted;
   final bool dontShowStartupSupportNotice;
   final AiOperationMode aiMode;
+  final bool aiCloudConsent;
+  final String preferredCloudAiProvider;
   final int quietHoursStart;
   final int quietHoursEnd;
   final bool notificationsEnabled;
@@ -114,6 +118,8 @@ class AppPreferences extends Equatable {
     bool? onboardingCompleted,
     bool? dontShowStartupSupportNotice,
     AiOperationMode? aiMode,
+    bool? aiCloudConsent,
+    String? preferredCloudAiProvider,
     int? quietHoursStart,
     int? quietHoursEnd,
     bool? notificationsEnabled,
@@ -132,6 +138,9 @@ class AppPreferences extends Equatable {
       dontShowStartupSupportNotice:
           dontShowStartupSupportNotice ?? this.dontShowStartupSupportNotice,
       aiMode: aiMode ?? this.aiMode,
+      aiCloudConsent: aiCloudConsent ?? this.aiCloudConsent,
+      preferredCloudAiProvider:
+          preferredCloudAiProvider ?? this.preferredCloudAiProvider,
       quietHoursStart: quietHoursStart ?? this.quietHoursStart,
       quietHoursEnd: quietHoursEnd ?? this.quietHoursEnd,
       notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
@@ -151,6 +160,8 @@ class AppPreferences extends Equatable {
     'onboardingCompleted': onboardingCompleted,
     'dontShowStartupSupportNotice': dontShowStartupSupportNotice,
     'aiMode': aiMode.name,
+    'aiCloudConsent': aiCloudConsent,
+    'preferredCloudAiProvider': preferredCloudAiProvider,
     'quietHoursStart': quietHoursStart,
     'quietHoursEnd': quietHoursEnd,
     'notificationsEnabled': notificationsEnabled,
@@ -174,6 +185,9 @@ class AppPreferences extends Equatable {
         (m) => m.name == json['aiMode'],
         orElse: () => AiOperationMode.smartHybrid,
       ),
+      aiCloudConsent: json['aiCloudConsent'] as bool? ?? false,
+      preferredCloudAiProvider:
+          json['preferredCloudAiProvider'] as String? ?? 'gemini',
       quietHoursStart: (json['quietHoursStart'] as num?)?.toInt() ?? 22,
       quietHoursEnd: (json['quietHoursEnd'] as num?)?.toInt() ?? 7,
       notificationsEnabled: json['notificationsEnabled'] as bool? ?? true,
@@ -205,6 +219,8 @@ class AppPreferences extends Equatable {
     onboardingCompleted,
     dontShowStartupSupportNotice,
     aiMode,
+    aiCloudConsent,
+    preferredCloudAiProvider,
     quietHoursStart,
     quietHoursEnd,
     notificationsEnabled,

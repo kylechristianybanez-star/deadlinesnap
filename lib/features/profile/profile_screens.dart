@@ -93,6 +93,37 @@ class SettingsAndAiScreen extends ConsumerWidget {
                   },
                 ),
                 const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: prefs.aiCloudConsent,
+                  onChanged: (v) => ref
+                      .read(preferencesProvider.notifier)
+                      .update(prefs.copyWith(aiCloudConsent: v)),
+                  title: const Text('Allow Free Cloud AI Gateway'),
+                  subtitle: Text(
+                    AppConfig.isAiGatewayConfigured
+                        ? 'Sends PII-redacted study notes to your selected free-tier provider via gateway.'
+                        : 'Gateway URL not configured in this build yet (stays offline).',
+                  ),
+                ),
+                const SizedBox(height: 6),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'gemini', label: Text('Gemini Free')),
+                    ButtonSegment(value: 'groq', label: Text('Groq Llama')),
+                  ],
+                  selected: {
+                    prefs.preferredCloudAiProvider == 'groq'
+                        ? 'groq'
+                        : 'gemini',
+                  },
+                  onSelectionChanged: (s) => ref
+                      .read(preferencesProvider.notifier)
+                      .update(
+                        prefs.copyWith(preferredCloudAiProvider: s.first),
+                      ),
+                ),
+                const SizedBox(height: 8),
                 Text(
                   'Daily cloud calls used this session: ${router.userDailyUsed}/${router.userDailyLimit}',
                   style: Theme.of(context).textTheme.bodySmall,
@@ -124,9 +155,14 @@ class SettingsAndAiScreen extends ConsumerWidget {
                                   : 'Optional')
                             : (!p.isZeroCostEligible
                                   ? 'Blocked'
-                                  : (AppConfig.isAiGatewayConfigured
-                                        ? 'Disabled'
-                                        : 'Unconfigured')),
+                                  : (AppConfig.isAiGatewayConfigured &&
+                                            (p.id == 'gemini' || p.id == 'groq')
+                                        ? (prefs.aiCloudConsent
+                                              ? 'Ready'
+                                              : 'Consent Off')
+                                        : (AppConfig.isAiGatewayConfigured
+                                              ? 'Disabled'
+                                              : 'Unconfigured'))),
                       ),
                     ),
                   ),

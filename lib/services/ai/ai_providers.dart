@@ -448,6 +448,7 @@ class OllamaLocalAdapter implements AiProvider {
 
 final aiRouterProvider = Provider<AiRouter>((ref) {
   final db = ref.watch(appDatabaseProvider);
+  final prefs = ref.watch(preferencesProvider);
   final cloudProviders = AiProviderRegistry.catalog
       .where((s) => s.isCloud)
       .map(
@@ -456,9 +457,22 @@ final aiRouterProvider = Provider<AiRouter>((ref) {
       )
       .toList();
 
+  final gatewayReady = AppConfig.isAiGatewayConfigured;
+  final policyConfigs = <String, AiProviderPolicyConfig>{
+    for (final spec in AiProviderRegistry.catalog.where((s) => s.isCloud))
+      spec.id: AiProviderPolicyConfig(
+        enabled: gatewayReady && (spec.id == 'gemini' || spec.id == 'groq'),
+        adultAdminApproved:
+            gatewayReady && (spec.id == 'gemini' || spec.id == 'groq'),
+        verifiedZeroCost: spec.isZeroCostEligible,
+        userConsented: prefs.aiCloudConsent,
+      ),
+  };
+
   return AiRouter(
     localFallback: LocalDeterministicAiEngine(),
     cloudProviders: cloudProviders,
+    policyConfigs: policyConfigs,
     localInferenceProvider: OllamaLocalAdapter(),
     cache: AccountIsolatedAiCache(db),
   );

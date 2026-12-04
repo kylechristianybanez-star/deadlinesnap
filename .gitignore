@@ -45,6 +45,7 @@ android/gradle/wrapper/gradle-wrapper.jar
 
 # Website / Node / Playwright
 website/node_modules/
+cloudflare-worker/node_modules/
 website/dist/
 website/.vite/
 deploy_dist/

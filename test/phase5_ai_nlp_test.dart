@@ -358,6 +358,22 @@ void main() {
         );
       },
     );
+
+    test(
+      'AppPreferences defaults aiCloudConsent to false and roundtrips cleanly',
+      () {
+        const def = AppPreferences();
+        expect(def.aiCloudConsent, isFalse);
+        expect(def.preferredCloudAiProvider, 'gemini');
+        final updated = def.copyWith(
+          aiCloudConsent: true,
+          preferredCloudAiProvider: 'groq',
+        );
+        final roundtrip = AppPreferences.fromJson(updated.toJson());
+        expect(roundtrip.aiCloudConsent, isTrue);
+        expect(roundtrip.preferredCloudAiProvider, 'groq');
+      },
+    );
   });
 
   group('Language Intelligence (EN/FIL/Taglish), Documents & AskSnap', () {

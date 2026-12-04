@@ -1,6 +1,9 @@
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
+
+import '../../core/config/app_config.dart';
 
 import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_colors.dart';
@@ -96,12 +99,22 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
   String _difficulty = 'medium';
   String _language = 'en';
   List<String> _summaryPoints = [];
+  List<Map<String, String>> _flashcards = [];
   List<Map<String, dynamic>> _questions = [];
   String _groundingLabel = '';
   bool _generating = false;
   CancellationToken? _cancelToken;
   int _correctCount = 0;
   int _answeredCount = 0;
+
+  Future<bool> _checkOnline() async {
+    try {
+      final results = await Connectivity().checkConnectivity();
+      return results.any((r) => r != ConnectivityResult.none);
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<void> _generateExtractiveReviewer() async {
     final text = _sourceCtrl.text.trim();
@@ -118,6 +131,12 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
     });
 
     final prefs = ref.read(preferencesProvider);
+    final isOnline = await _checkOnline();
+    final destinationId =
+        (AppConfig.isAiGatewayConfigured && prefs.aiCloudConsent)
+        ? prefs.preferredCloudAiProvider
+        : null;
+
     final res = await ref
         .read(aiRouterProvider)
         .route(
@@ -130,7 +149,8 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
             difficulty: _difficulty,
           ),
           mode: prefs.aiMode,
-          isOnline: false,
+          isOnline: isOnline,
+          authorizedCloudDestinationId: destinationId,
           cancelToken: token,
         );
 
@@ -140,6 +160,7 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
       _cancelToken = null;
       if (res.ok) {
         _summaryPoints = res.summaryPoints;
+        _flashcards = res.flashcards;
         _questions = res.questions;
         _groundingLabel = res.groundingLabel;
         _correctCount = 0;
@@ -150,6 +171,36 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
         );
       }
     });
+  }
+
+  Future<void> _saveFlashcardsToDeck() async {
+    if (_flashcards.isEmpty) return;
+    final deck = _titleCtrl.text.trim().isEmpty
+        ? 'Reviewer Deck'
+        : _titleCtrl.text.trim();
+    final now = DateTime.now().toUtc();
+    for (final fc in _flashcards) {
+      await ref
+          .read(flashcardsProvider.notifier)
+          .upsert(
+            FlashcardModel(
+              id: _uuid.v4(),
+              deckTitle: deck,
+              front: fc['front'] ?? '',
+              back: fc['back'] ?? '',
+              nextReviewAt: now,
+            ),
+          );
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Added ${_flashcards.length} flashcard(s) to MemoryBoost!',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _saveReviewer() async {
@@ -182,6 +233,12 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final prefs = ref.watch(preferencesProvider);
+    final usingCloud =
+        AppConfig.isAiGatewayConfigured &&
+        prefs.aiCloudConsent &&
+        prefs.aiMode != AiOperationMode.offlineOnly;
+
     return Scaffold(
       appBar: AppBar(title: const Text('Reviewer Maker & Quiz')),
       body: ListView(
@@ -191,10 +248,17 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Chip(
-                  avatar: Icon(Icons.offline_bolt_rounded, size: 16),
+                Chip(
+                  avatar: Icon(
+                    usingCloud
+                        ? Icons.cloud_done_rounded
+                        : Icons.offline_bolt_rounded,
+                    size: 16,
+                  ),
                   label: Text(
-                    'Built-in Extractive / Template Mode (Zero-Cost)',
+                    usingCloud
+                        ? 'Free Cloud AI Gateway (${prefs.preferredCloudAiProvider.toUpperCase()}) · Offline Fallback'
+                        : 'Built-in Extractive / Template Mode (Zero-Cost)',
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -279,6 +343,12 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                         onPressed: _saveReviewer,
                         icon: const Icon(Icons.save_rounded),
                         label: const Text('Save Locally'),
+                      ),
+                    if (_flashcards.isNotEmpty)
+                      OutlinedButton.icon(
+                        onPressed: _saveFlashcardsToDeck,
+                        icon: const Icon(Icons.style_rounded),
+                        label: Text('Save ${_flashcards.length} Cards'),
                       ),
                   ],
                 ),
