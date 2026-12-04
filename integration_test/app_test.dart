@@ -12,8 +12,9 @@ import 'package:integration_test/integration_test.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('End-to-end startup, navigation across 5 tabs, and Tools Hub',
-      (tester) async {
+  testWidgets('End-to-end startup, navigation across 5 tabs, and Tools Hub', (
+    tester,
+  ) async {
     final db = IndexedDbStorageEngine(factory: newIdbFactoryMemory());
     await db.init();
     await db.putRecord(
