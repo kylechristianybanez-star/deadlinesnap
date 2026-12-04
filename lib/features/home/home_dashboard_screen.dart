@@ -1,0 +1,552 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../core/catalog/feature_catalog.dart';
+import '../../core/config/app_config.dart';
+import '../../core/l10n/app_strings.dart';
+import '../../core/theme/app_colors.dart';
+import '../../core/widgets/glass_card.dart';
+import '../../data/repositories/app_repositories.dart';
+import '../../domain/models/app_models.dart';
+import '../startup/startup_flow.dart';
+
+/// Home tab displaying academic/financial summaries, upcoming deadlines,
+/// four quick actions (Scan, Voice, Calculator, Tools), and customizable cards.
+class HomeDashboardScreen extends ConsumerStatefulWidget {
+  const HomeDashboardScreen({super.key});
+
+  @override
+  ConsumerState<HomeDashboardScreen> createState() =>
+      _HomeDashboardScreenState();
+}
+
+class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
+  static bool _noticeShownThisSession = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _noticeShownThisSession) return;
+      final prefs = ref.read(preferencesProvider);
+      if (!prefs.dontShowStartupSupportNotice) {
+        _noticeShownThisSession = true;
+        showDialog<void>(
+          context: context,
+          builder: (_) => const StartupSupportNoticeDialog(),
+        );
+      }
+    });
+  }
+
+  void _openToolsHub(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => const _ToolsHubSheet(),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final prefs = ref.watch(preferencesProvider);
+    final lang = prefs.languageCode == 'fil' ? AppLanguage.fil : AppLanguage.en;
+    final strings = AppStrings(lang);
+    final tasks = ref.watch(tasksProvider);
+    final transactions = ref.watch(transactionsProvider);
+    final goals = ref.watch(savingsGoalsProvider);
+
+    final activeTasks =
+        tasks
+            .where(
+              (t) =>
+                  t.status == TaskStatus.todo ||
+                  t.status == TaskStatus.inProgress,
+            )
+            .toList()
+          ..sort((a, b) {
+            if (a.dueDate == null && b.dueDate == null) return 0;
+            if (a.dueDate == null) return 1;
+            if (b.dueDate == null) return -1;
+            return a.dueDate!.compareTo(b.dueDate!);
+          });
+
+    final now = DateTime.now();
+    final overdueCount = activeTasks
+        .where((t) => t.dueDate != null && t.dueDate!.isBefore(now))
+        .length;
+
+    int totalExpenseCentavos = 0;
+    int totalIncomeCentavos = 0;
+    for (final tx in transactions) {
+      if (tx.type == TransactionType.expense) {
+        totalExpenseCentavos += tx.amountCentavos;
+      } else if (tx.type == TransactionType.income) {
+        totalIncomeCentavos += tx.amountCentavos;
+      }
+    }
+
+    int totalSavedCentavos = 0;
+    for (final g in goals) {
+      totalSavedCentavos += g.savedCentavos;
+    }
+
+    final cards = <String, Widget>{
+      'academic_summary': GlassCard(
+        onTap: () => context.go('/academic'),
+        semanticLabel: strings.t('academic_summary'),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.violet.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Icon(Icons.school_rounded, color: AppColors.violet),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    strings.t('academic_summary'),
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${activeTasks.length} active · $overdueCount overdue',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded),
+          ],
+        ),
+      ),
+      'finance_summary': GlassCard(
+        onTap: () => context.go('/finance'),
+        semanticLabel: strings.t('finance_summary'),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.emerald.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Icon(
+                Icons.account_balance_wallet_rounded,
+                color: AppColors.emerald,
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    strings.t('finance_summary'),
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'In: ${AppStrings.formatPhpFromCentavos(totalIncomeCentavos)} · Out: ${AppStrings.formatPhpFromCentavos(totalExpenseCentavos)}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded),
+          ],
+        ),
+      ),
+      'savings_progress': GlassCard(
+        onTap: () => context.push('/finance/savings'),
+        semanticLabel: 'Savings Progress',
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.cyan.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Icon(Icons.savings_rounded, color: AppColors.cyan),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Total Saved (${goals.length} goals)',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    AppStrings.formatPhpFromCentavos(totalSavedCentavos),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded),
+          ],
+        ),
+      ),
+      'upcoming_deadlines': GlassCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  strings.t('upcoming_deadlines'),
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                TextButton(
+                  onPressed: () => context.push('/academic/tasks'),
+                  child: const Text('View All'),
+                ),
+              ],
+            ),
+            if (activeTasks.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text(
+                  strings.t('no_tasks_yet'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              )
+            else
+              ...activeTasks
+                  .take(4)
+                  .map(
+                    (task) => ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        Icons.assignment_outlined,
+                        color:
+                            task.dueDate != null && task.dueDate!.isBefore(now)
+                            ? AppColors.coral
+                            : AppColors.cyan,
+                      ),
+                      title: Text(task.title),
+                      subtitle: Text(
+                        task.dueDate != null
+                            ? AppStrings.formatDateTime(
+                                task.dueDate!,
+                                lang: lang,
+                              )
+                            : 'No due date',
+                      ),
+                      onTap: () => context.push('/academic/tasks'),
+                    ),
+                  ),
+          ],
+        ),
+      ),
+      'class_pulse': GlassCard(
+        onTap: () => context.push('/academic/schedule'),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.amber.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Icon(Icons.schedule_rounded, color: AppColors.amber),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'ClassPulse & Schedule',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${ref.watch(schedulesProvider).length} scheduled entries',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded),
+          ],
+        ),
+      ),
+    };
+
+    final visibleCards = prefs.dashboardCardOrder
+        .where((id) => !prefs.hiddenDashboardCards.contains(id))
+        .where(cards.containsKey)
+        .toList();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(AppConfig.appName),
+        actions: [
+          IconButton(
+            tooltip: 'SmartSearch',
+            onPressed: () => context.push('/search'),
+            icon: const Icon(Icons.search_rounded),
+          ),
+          IconButton(
+            tooltip: 'Tools Hub (152 Features)',
+            onPressed: () => _openToolsHub(context),
+            icon: const Icon(Icons.apps_rounded),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              gradient: AppColors.heroGradient,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    Chip(
+                      label: Text(
+                        AppConfig.zeroCostMode
+                            ? strings.t('zero_cost_badge')
+                            : 'Custom Gateway',
+                      ),
+                      backgroundColor: Colors.black26,
+                      labelStyle: const TextStyle(color: Colors.white),
+                    ),
+                    Chip(
+                      label: Text(strings.t('guest_mode')),
+                      backgroundColor: Colors.black26,
+                      labelStyle: const TextStyle(color: Colors.white),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  strings.t('tagline'),
+                  style: Theme.of(context).textTheme.titleLarge
+                      ?.copyWith(color: Colors.white),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          // Four quick actions: Scan, Voice, Calculator, Tools
+          Row(
+            children: [
+              _QuickActionTile(
+                icon: Icons.document_scanner_rounded,
+                label: strings.t('quick_scan'),
+                color: AppColors.violet,
+                onTap: () => context.push('/snap/announcement'),
+              ),
+              const SizedBox(width: 10),
+              _QuickActionTile(
+                icon: Icons.mic_rounded,
+                label: strings.t('quick_voice'),
+                color: AppColors.cyan,
+                onTap: () => context.push('/snap/voice'),
+              ),
+              const SizedBox(width: 10),
+              _QuickActionTile(
+                icon: Icons.calculate_rounded,
+                label: strings.t('quick_calc'),
+                color: AppColors.emerald,
+                onTap: () => context.push('/calculator'),
+              ),
+              const SizedBox(width: 10),
+              _QuickActionTile(
+                icon: Icons.grid_view_rounded,
+                label: strings.t('quick_tools'),
+                color: AppColors.amber,
+                onTap: () => _openToolsHub(context),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          for (final cardId in visibleCards) ...[
+            cards[cardId]!,
+            const SizedBox(height: 12),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickActionTile extends StatelessWidget {
+  const _QuickActionTile({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: GlassCard(
+        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
+        onTap: onTap,
+        semanticLabel: label,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: color, size: 26),
+            const SizedBox(height: 6),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelMedium,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ToolsHubSheet extends StatefulWidget {
+  const _ToolsHubSheet();
+
+  @override
+  State<_ToolsHubSheet> createState() => _ToolsHubSheetState();
+}
+
+class _ToolsHubSheetState extends State<_ToolsHubSheet> {
+  String _query = '';
+  String _selectedCategory = 'All';
+
+  @override
+  Widget build(BuildContext context) {
+    final categories = [
+      'All',
+      ...FeatureCatalog.all.map((f) => f.category).toSet(),
+    ];
+
+    final filtered = FeatureCatalog.all.where((f) {
+      final matchesCat =
+          _selectedCategory == 'All' || f.category == _selectedCategory;
+      final q = _query.trim().toLowerCase();
+      final matchesQuery =
+          q.isEmpty ||
+          f.name.toLowerCase().contains(q) ||
+          f.summary.toLowerCase().contains(q) ||
+          f.id.toString() == q;
+      return matchesCat && matchesQuery;
+    }).toList();
+
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.85,
+      minChildSize: 0.5,
+      maxChildSize: 0.95,
+      builder: (context, scrollController) {
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Tools Hub (${filtered.length}/152)',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: TextField(
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search_rounded),
+                  hintText: 'Search all 152 modules by name, ID, or purpose...',
+                ),
+                onChanged: (v) => setState(() => _query = v),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 42,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                itemCount: categories.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, i) {
+                  final cat = categories[i];
+                  return ChoiceChip(
+                    label: Text(cat),
+                    selected: _selectedCategory == cat,
+                    onSelected: (_) => setState(() => _selectedCategory = cat),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: ListView.builder(
+                controller: scrollController,
+                itemCount: filtered.length,
+                itemBuilder: (context, i) {
+                  final f = filtered[i];
+                  return ListTile(
+                    leading: CircleAvatar(
+                      radius: 16,
+                      child: Text(
+                        '${f.id}',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                    title: Text(f.name),
+                    subtitle: Text('${f.category} · ${f.summary}'),
+                    trailing: const Icon(
+                      Icons.arrow_forward_ios_rounded,
+                      size: 14,
+                    ),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      context.go(f.route);
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
