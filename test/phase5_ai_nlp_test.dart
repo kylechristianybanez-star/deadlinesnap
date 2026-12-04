@@ -435,5 +435,84 @@ void main() {
       expect(parsePageRangeSpec('3-1', 6), isNull);
       expect(parsePageRangeSpec('10', 6), isNull);
     });
+
+    test(
+      'LocalDeterministicAiEngine honors custom count, quiz types, outputMode & Code Quiz',
+      () async {
+        final engine = LocalDeterministicAiEngine();
+        final res = await engine.generate(
+          const AiRequest(
+            requestId: 'q1',
+            accountId: 'guest',
+            taskKind: AiTaskKind.quizGenerate,
+            sourceText:
+                'Python functions use the def keyword.\nDictionaries store key-value pairs efficiently.',
+            questionCount: 15,
+            questionTypes: [
+              'multiple_choice',
+              'fill_in_the_blank',
+              'identification',
+              'code_quiz',
+            ],
+            outputMode: 'quiz_only',
+            codeLanguage: 'Python',
+          ),
+        );
+        expect(res.ok, isTrue);
+        expect(res.questions.length, 15);
+        expect(res.flashcards, isEmpty);
+        final codeQs = res.questions.where((q) => q['type'] == 'Code Quiz').toList();
+        expect(codeQs, isNotEmpty);
+        expect(codeQs.first['codeSnippet'], isNotNull);
+        expect(codeQs.first['codeLanguage'], 'Python');
+
+        final revOnly = await engine.generate(
+          const AiRequest(
+            requestId: 'q2',
+            accountId: 'guest',
+            taskKind: AiTaskKind.reviewerSummary,
+            sourceText: 'Databases enforce referential integrity across tables.',
+            outputMode: 'reviewer_only',
+          ),
+        );
+        expect(revOnly.ok, isTrue);
+        expect(revOnly.questions, isEmpty);
+        expect(revOnly.summaryPoints, isNotEmpty);
+        expect(revOnly.flashcards, isNotEmpty);
+      },
+    );
+
+    test(
+      'AccountIsolatedAiCache separates entries with different questionCount or questionTypes',
+      () async {
+        final db = InMemoryAppDatabase();
+        await db.init();
+        final cache = AccountIsolatedAiCache(db);
+        const req5 = AiRequest(
+          requestId: 'c1',
+          accountId: 'guest',
+          taskKind: AiTaskKind.quizGenerate,
+          sourceText: 'Networking uses TCP and UDP protocols.',
+          questionCount: 5,
+          questionTypes: ['multiple_choice'],
+        );
+        const req15 = AiRequest(
+          requestId: 'c2',
+          accountId: 'guest',
+          taskKind: AiTaskKind.quizGenerate,
+          sourceText: 'Networking uses TCP and UDP protocols.',
+          questionCount: 15,
+          questionTypes: ['code_quiz'],
+        );
+        await cache.putCached(
+          req5,
+          const AiResponse(ok: true, summaryPoints: ['5-item MC']),
+          engineKey: 'cloud:groq',
+        );
+        expect(await cache.getCached(req15, engineKey: 'cloud:groq'), isNull);
+        final hit5 = await cache.getCached(req5, engineKey: 'cloud:groq');
+        expect(hit5?.summaryPoints, ['5-item MC']);
+      },
+    );
   });
 }

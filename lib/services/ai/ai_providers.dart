@@ -118,7 +118,7 @@ class GatewayCloudAiProvider implements AiProvider {
     required this.spec,
     required this.gatewayUrl,
     http.Client? client,
-    this.timeout = const Duration(seconds: 15),
+    this.timeout = const Duration(seconds: 30),
   }) : _client = client ?? http.Client();
 
   final ProviderSpec spec;
@@ -212,7 +212,10 @@ class GatewayCloudAiProvider implements AiProvider {
               'language': request.language,
               'difficulty': request.difficulty,
               'outputLength': request.outputLength,
+              'outputMode': request.outputMode,
               'questionCount': request.questionCount,
+              'questionTypes': request.questionTypes,
+              'codeLanguage': request.codeLanguage,
               'sourceText': trimmedSource,
             }),
           )

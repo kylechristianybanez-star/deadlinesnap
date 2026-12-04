@@ -55,42 +55,54 @@ class TabHubGrid extends StatelessWidget {
             itemCount: tiles.length,
             itemBuilder: (context, i) {
               final tile = tiles[i];
-              return GlassCard(
-                onTap: () => context.push(tile.route),
-                semanticLabel: tile.title,
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: tile.color.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(tile.icon, color: tile.color),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            tile.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.titleMedium,
+              return AnimatedReveal(
+                index: i.clamp(0, 6),
+                child: GlassCard(
+                  onTap: () => context.push(tile.route),
+                  borderColor: tile.color.withValues(alpha: 0.30),
+                  glowColor: tile.color,
+                  semanticLabel: tile.title,
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: tile.color.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: tile.color.withValues(alpha: 0.35),
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            tile.subtitle,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
+                        ),
+                        child: Icon(tile.icon, color: tile.color),
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              tile.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              tile.subtitle,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        color: tile.color.withValues(alpha: 0.8),
+                      ),
+                    ],
+                  ),
                 ),
               );
             },

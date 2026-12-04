@@ -292,6 +292,8 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
         .where(cards.containsKey)
         .toList();
 
+    final animate = !prefs.performanceMode;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text(AppConfig.appName),
@@ -311,83 +313,164 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Container(
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              gradient: AppColors.heroGradient,
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    Chip(
-                      label: Text(
-                        AppConfig.zeroCostMode
-                            ? strings.t('zero_cost_badge')
-                            : 'Custom Gateway',
-                      ),
-                      backgroundColor: Colors.black26,
-                      labelStyle: const TextStyle(color: Colors.white),
-                    ),
-                    Chip(
-                      label: Text(strings.t('guest_mode')),
-                      backgroundColor: Colors.black26,
-                      labelStyle: const TextStyle(color: Colors.white),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  strings.t('tagline'),
-                  style: Theme.of(context).textTheme.titleLarge
-                      ?.copyWith(color: Colors.white),
-                ),
+          AnimatedReveal(
+            index: 0,
+            enabled: animate,
+            child: FuturisticHeroBanner(
+              colors: const [
+                Color(0xFF4C1D95),
+                Color(0xFF2563EB),
+                Color(0xFF0E7490),
               ],
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      Chip(
+                        label: Text(
+                          AppConfig.zeroCostMode
+                              ? strings.t('zero_cost_badge')
+                              : 'Custom Gateway',
+                        ),
+                        backgroundColor: Colors.black26,
+                        labelStyle: const TextStyle(color: Colors.white),
+                      ),
+                      Chip(
+                        label: Text(strings.t('guest_mode')),
+                        backgroundColor: Colors.black26,
+                        labelStyle: const TextStyle(color: Colors.white),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    strings.t('tagline'),
+                    style: Theme.of(
+                      context,
+                    ).textTheme.titleLarge?.copyWith(color: Colors.white),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _HeroMetricPill(
+                        label: 'Tasks',
+                        value: '${activeTasks.length} due',
+                        color: AppColors.cyan,
+                      ),
+                      _HeroMetricPill(
+                        label: 'Cash',
+                        value: AppStrings.formatPhpFromCentavos(
+                          totalIncomeCentavos - totalExpenseCentavos,
+                        ),
+                        color: AppColors.emerald,
+                      ),
+                      _HeroMetricPill(
+                        label: 'Saved',
+                        value: AppStrings.formatPhpFromCentavos(
+                          totalSavedCentavos,
+                        ),
+                        color: AppColors.amber,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 16),
           // Four quick actions: Scan, Voice, Calculator, Tools
-          Row(
-            children: [
-              _QuickActionTile(
-                icon: Icons.document_scanner_rounded,
-                label: strings.t('quick_scan'),
-                color: AppColors.violet,
-                onTap: () => context.push('/snap/announcement'),
-              ),
-              const SizedBox(width: 10),
-              _QuickActionTile(
-                icon: Icons.mic_rounded,
-                label: strings.t('quick_voice'),
-                color: AppColors.cyan,
-                onTap: () => context.push('/snap/voice'),
-              ),
-              const SizedBox(width: 10),
-              _QuickActionTile(
-                icon: Icons.calculate_rounded,
-                label: strings.t('quick_calc'),
-                color: AppColors.emerald,
-                onTap: () => context.push('/calculator'),
-              ),
-              const SizedBox(width: 10),
-              _QuickActionTile(
-                icon: Icons.grid_view_rounded,
-                label: strings.t('quick_tools'),
-                color: AppColors.amber,
-                onTap: () => _openToolsHub(context),
-              ),
-            ],
+          AnimatedReveal(
+            index: 1,
+            enabled: animate,
+            child: Row(
+              children: [
+                _QuickActionTile(
+                  icon: Icons.document_scanner_rounded,
+                  label: strings.t('quick_scan'),
+                  color: AppColors.violet,
+                  onTap: () => context.push('/snap/announcement'),
+                ),
+                const SizedBox(width: 10),
+                _QuickActionTile(
+                  icon: Icons.mic_rounded,
+                  label: strings.t('quick_voice'),
+                  color: AppColors.cyan,
+                  onTap: () => context.push('/snap/voice'),
+                ),
+                const SizedBox(width: 10),
+                _QuickActionTile(
+                  icon: Icons.calculate_rounded,
+                  label: strings.t('quick_calc'),
+                  color: AppColors.emerald,
+                  onTap: () => context.push('/calculator'),
+                ),
+                const SizedBox(width: 10),
+                _QuickActionTile(
+                  icon: Icons.grid_view_rounded,
+                  label: strings.t('quick_tools'),
+                  color: AppColors.amber,
+                  onTap: () => _openToolsHub(context),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 18),
-          for (final cardId in visibleCards) ...[
-            cards[cardId]!,
+          for (int i = 0; i < visibleCards.length; i++) ...[
+            AnimatedReveal(
+              index: (i + 2).clamp(0, 6),
+              enabled: animate,
+              child: cards[visibleCards[i]]!,
+            ),
             const SizedBox(height: 12),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _HeroMetricPill extends StatelessWidget {
+  const _HeroMetricPill({
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  final String label;
+  final String value;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.black26,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: RichText(
+        text: TextSpan(
+          children: [
+            TextSpan(
+              text: '$label: ',
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+            TextSpan(
+              text: value,
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -411,12 +494,21 @@ class _QuickActionTile extends StatelessWidget {
     return Expanded(
       child: GlassCard(
         padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
+        borderColor: color.withValues(alpha: 0.35),
+        glowColor: color,
         onTap: onTap,
         semanticLabel: label,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, color: color, size: 26),
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(icon, color: color, size: 22),
+            ),
             const SizedBox(height: 6),
             Text(
               label,

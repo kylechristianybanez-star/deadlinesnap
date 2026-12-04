@@ -86,6 +86,9 @@ class AiRequest {
     this.difficulty = 'medium',
     this.outputLength = 'medium',
     this.questionCount = 5,
+    this.questionTypes = const [],
+    this.outputMode = 'reviewer_and_quiz',
+    this.codeLanguage = 'auto',
     this.idempotencyKey,
   });
 
@@ -97,6 +100,9 @@ class AiRequest {
   final String difficulty;
   final String outputLength;
   final int questionCount;
+  final List<String> questionTypes;
+  final String outputMode;
+  final String codeLanguage;
   final String? idempotencyKey;
 }
 
@@ -241,10 +247,11 @@ class AccountIsolatedAiCache {
     AiRequest req, {
     String engineKey = 'local',
   }) {
+    final typesSig = req.questionTypes.join(',');
     final digest = sha256
         .convert(
           utf8.encode(
-            '$accountId|$engineKey|${req.taskKind.name}|${req.language}|${req.difficulty}|${req.sourceText}',
+            '$accountId|$engineKey|${req.taskKind.name}|${req.outputMode}|${req.questionCount}|$typesSig|${req.codeLanguage}|${req.language}|${req.difficulty}|${req.sourceText}',
           ),
         )
         .toString();
@@ -364,92 +371,179 @@ class LocalDeterministicAiEngine implements AiProvider {
       );
     }
 
-    final sentences = clean
+    final allSentences = clean
         .split(RegExp(r'(?<=[.!?])\s+|\n+'))
         .map((s) => s.trim())
         .where((s) => s.length >= 12)
         .toList();
+    final sourcePool = allSentences.isEmpty ? [clean] : allSentences;
 
     final maxPoints = request.outputLength == 'short'
         ? 3
-        : (request.outputLength == 'detailed' ? 10 : 6);
-    final summaryPoints = (sentences.isEmpty ? [clean] : sentences)
-        .take(maxPoints)
-        .toList();
+        : (request.outputLength == 'detailed' ? 12 : 7);
+    final summaryPoints = request.outputMode == 'quiz_only'
+        ? sourcePool.take(2).toList()
+        : sourcePool.take(maxPoints).toList();
 
     final flashcards = <Map<String, String>>[];
     final questions = <Map<String, dynamic>>[];
     final seenPrompts = <String>{};
 
-    for (int i = 0; i < summaryPoints.length; i++) {
-      final s = summaryPoints[i];
-      final words = s
-          .split(RegExp(r'\s+'))
-          .map((w) => w.replaceAll(RegExp(r'[^\w-]'), ''))
-          .where((w) => w.length >= 4)
-          .toList();
-      final kw = words.isNotEmpty ? words.first : 'concept';
+    // Build distractor vocabulary from across all source sentences.
+    final vocab = <String>[];
+    for (final s in sourcePool) {
+      for (final rawWord in s.split(RegExp(r'\s+'))) {
+        final w = rawWord.replaceAll(RegExp(r'[^\w-]'), '');
+        if (w.length >= 4 && !vocab.contains(w)) {
+          vocab.add(w);
+        }
+      }
+    }
 
-      flashcards.add({
-        'front': 'Key term in point ${i + 1}: "${s.replaceFirst(kw, '_____')}"',
-        'back': kw,
-        'sourceRef': 'Source line ${i + 1}',
-      });
+    if (request.outputMode != 'quiz_only') {
+      for (int i = 0; i < sourcePool.length && flashcards.length < 15; i++) {
+        final s = sourcePool[i];
+        final words = s
+            .split(RegExp(r'\s+'))
+            .map((w) => w.replaceAll(RegExp(r'[^\w-]'), ''))
+            .where((w) => w.length >= 4)
+            .toList();
+        final kw = words.isNotEmpty ? words.first : 'concept';
+        flashcards.add({
+          'front': 'Key term in point ${i + 1}: "${s.replaceFirst(kw, '_____')}"',
+          'back': kw,
+          'sourceRef': 'Source line ${i + 1}',
+        });
+      }
+    }
 
-      if (questions.length < request.questionCount) {
-        final mode = i % 5;
+    if (request.outputMode != 'reviewer_only') {
+      const defaultTypes = [
+        'multiple_choice',
+        'identification',
+        'fill_in_the_blank',
+        'true_false',
+        'enumeration',
+      ];
+      final activeTypes =
+          (request.questionTypes.isEmpty ||
+              request.questionTypes.contains('all'))
+          ? defaultTypes
+          : request.questionTypes;
+      final targetCount = request.questionCount.clamp(1, 50);
+      final langLabel = request.codeLanguage == 'auto'
+          ? _inferCodeLanguage(clean)
+          : request.codeLanguage;
+
+      var attempts = 0;
+      final maxAttempts = targetCount * 3;
+      while (questions.length < targetCount && attempts < maxAttempts) {
+        final idx = attempts;
+        attempts++;
+        final s = sourcePool[idx % sourcePool.length];
+        final round = idx ~/ sourcePool.length;
+        final words = s
+            .split(RegExp(r'\s+'))
+            .map((w) => w.replaceAll(RegExp(r'[^\w-]'), ''))
+            .where((w) => w.length >= 4)
+            .toList();
+        final kw = words.isNotEmpty
+            ? words[round % words.length]
+            : 'concept';
+        final masked = s.contains(kw) ? s.replaceFirst(kw, '_____') : '$s (_____)';
+        final qType = activeTypes[(questions.length + round) % activeTypes.length];
+
         late final Map<String, dynamic> q;
-        switch (mode) {
-          case 0:
+        switch (qType) {
+          case 'multiple_choice':
+            final distractors = vocab
+                .where((v) => v.toLowerCase() != kw.toLowerCase())
+                .take(3)
+                .toList();
+            const fallbackPool = [
+              'Encapsulation',
+              'Protocol',
+              'Algorithm',
+              'Variable',
+            ];
+            for (final fb in fallbackPool) {
+              if (distractors.length >= 3) break;
+              if (fb.toLowerCase() != kw.toLowerCase() &&
+                  !distractors.contains(fb)) {
+                distractors.add(fb);
+              }
+            }
+            final options = <String>[kw, ...distractors.take(3)];
+            final shift = idx % options.length;
+            final rotated = [
+              ...options.sublist(shift),
+              ...options.sublist(0, shift),
+            ];
             q = {
               'type': 'Multiple Choice',
               'prompt':
-                  'Which keyword completes: "${s.replaceFirst(kw, '_____')}"?',
-              'options': [kw, 'None of the above', 'Unverified term', 'Skip'],
+                  'Item ${questions.length + 1}: Which term correctly completes: "$masked"?',
+              'options': rotated,
               'answer': kw,
-              'explanation': 'Grounded in source line ${i + 1}.',
-              'sourceRef': 'Line ${i + 1}',
+              'explanation': 'Grounded in source statement ${(idx % sourcePool.length) + 1}.',
+              'sourceRef': 'Line ${(idx % sourcePool.length) + 1}',
             };
-          case 1:
+          case 'fill_in_the_blank':
+            q = {
+              'type': 'Fill in the Blank',
+              'prompt': 'Fill in the missing term: "$masked"',
+              'answer': kw,
+              'explanation': 'Direct term from your notes: "$kw".',
+              'sourceRef': 'Line ${(idx % sourcePool.length) + 1}',
+            };
+          case 'true_false':
             q = {
               'type': 'True/False',
-              'prompt': 'According to your notes: "$s"',
+              'prompt': 'Verify statement #${questions.length + 1}: "$s"',
               'options': ['True', 'False'],
               'answer': 'True',
-              'explanation': 'Directly extracted from source line ${i + 1}.',
-              'sourceRef': 'Line ${i + 1}',
+              'explanation': 'Confirmed directly by your source material.',
+              'sourceRef': 'Line ${(idx % sourcePool.length) + 1}',
             };
-          case 2:
+          case 'enumeration':
+            final enumList = words.take(3).toList();
+            final enumAns = enumList.isEmpty ? kw : enumList.join(', ');
+            q = {
+              'type': 'Enumeration',
+              'prompt':
+                  'Enumerate ${enumList.length.clamp(1, 3)} key terms mentioned in: "$masked"',
+              'answer': enumAns,
+              'explanation': 'Key source terms: $enumAns.',
+              'sourceRef': 'Line ${(idx % sourcePool.length) + 1}',
+            };
+          case 'code_quiz':
+            q = _buildOfflineCodeQuiz(
+              index: questions.length,
+              language: langLabel,
+              keyword: kw,
+              sentence: s,
+              distractors: vocab.where((v) => v != kw).take(3).toList(),
+            );
+          case 'identification':
+          default:
             q = {
               'type': 'Identification',
               'prompt':
-                  'Identify the key word: "${s.replaceFirst(kw, '_____')}"',
+                  'Identify the exact term (#${questions.length + 1}): "$masked"',
               'answer': kw,
-              'explanation': 'Extracted verbatim from source line ${i + 1}.',
-              'sourceRef': 'Line ${i + 1}',
-            };
-          case 3:
-            final enumWords = words.take(3).join(', ');
-            q = {
-              'type': 'Enumeration',
-              'prompt': 'List key terms appearing in source line ${i + 1}.',
-              'answer': enumWords.isEmpty ? kw : enumWords,
-              'explanation': 'Based strictly on source line ${i + 1}.',
-              'sourceRef': 'Line ${i + 1}',
-            };
-          default:
-            q = {
-              'type': 'Situational',
-              'prompt':
-                  'If applying "$s" in an exam/lab scenario, which concept applies?',
-              'answer': kw,
-              'explanation':
-                  'Grounded in source line ${i + 1}. Verify context.',
-              'sourceRef': 'Line ${i + 1}',
+              'explanation': 'Extracted verbatim from your study material.',
+              'sourceRef': 'Line ${(idx % sourcePool.length) + 1}',
             };
         }
+
         if (seenPrompts.add(q['prompt'] as String)) {
           questions.add(q);
+        } else {
+          // Ensure requested count is reachable even on short notes.
+          q['prompt'] = '${q['prompt']} [Q${questions.length + 1}]';
+          if (seenPrompts.add(q['prompt'] as String)) {
+            questions.add(q);
+          }
         }
       }
     }
@@ -471,6 +565,85 @@ class LocalDeterministicAiEngine implements AiProvider {
         isZeroCost: true,
       ),
     );
+  }
+
+  static String _inferCodeLanguage(String source) {
+    final low = source.toLowerCase();
+    if (low.contains('select ') && low.contains(' from ')) return 'SQL';
+    if (low.contains('def ') || low.contains('print(')) return 'Python';
+    if (low.contains('system.out') || low.contains('public class')) return 'Java';
+    if (low.contains('console.log') || low.contains('const ')) return 'JavaScript';
+    if (low.contains('<?php')) return 'PHP';
+    if (low.contains('widget ') || low.contains('setstate(')) return 'Dart';
+    return 'Python';
+  }
+
+  static Map<String, dynamic> _buildOfflineCodeQuiz({
+    required int index,
+    required String language,
+    required String keyword,
+    required String sentence,
+    required List<String> distractors,
+  }) {
+    final safeTerm = keyword.replaceAll('"', "'");
+    final mode = index % 3;
+    if (language.toUpperCase() == 'SQL') {
+      if (mode == 0) {
+        return {
+          'type': 'Code Quiz',
+          'codeLanguage': 'SQL',
+          'codeSnippet': '_____ topic, summary\nFROM study_notes\nWHERE concept = "$safeTerm";',
+          'prompt': 'Fill in the SQL keyword to query the columns above (grounded in: "$sentence").',
+          'answer': 'SELECT',
+          'explanation': 'SELECT retrieves columns from a relational database table.',
+        };
+      }
+      return {
+        'type': 'Code Quiz',
+        'codeLanguage': 'SQL',
+        'codeSnippet': 'SELECT concept\nFROM study_notes\nWHERE status = "active";',
+        'prompt': 'Which SQL clause filters rows based on a condition?',
+        'options': ['WHERE', 'ORDER BY', 'GROUP BY', 'INSERT'],
+        'answer': 'WHERE',
+        'explanation': 'The WHERE clause filters matching rows.',
+      };
+    }
+
+    if (mode == 0) {
+      return {
+        'type': 'Code Quiz',
+        'codeLanguage': language,
+        'codeSnippet':
+            '${language == 'Python' ? 'def' : 'function'} study_concept(term):\n    ${language == 'Python' ? 'return' : 'return'} "$safeTerm"\n\nprint(study_concept("$safeTerm"))',
+        'prompt': 'Predict the output of the code snippet above:',
+        'options': [
+          safeTerm,
+          ...distractors.take(2),
+          'SyntaxError',
+        ],
+        'answer': safeTerm,
+        'explanation': 'The function returns and prints the key term "$safeTerm" from your notes.',
+      };
+    }
+    if (mode == 1) {
+      return {
+        'type': 'Code Quiz',
+        'codeLanguage': language,
+        'codeSnippet': 'concept = "_____"\nnotes = "$sentence"\nif concept in notes:\n    print("Reviewed!")',
+        'prompt': 'Complete the missing string literal so "Reviewed!" prints:',
+        'answer': safeTerm,
+        'explanation': 'Matching "$safeTerm" inside the source statement triggers the condition.',
+      };
+    }
+    return {
+      'type': 'Code Quiz',
+      'codeLanguage': language,
+      'codeSnippet': 'items = ["$safeTerm", "review"]\ncount = len(items)\nprint(count)',
+      'prompt': 'What integer value does this snippet print?',
+      'options': ['2', '1', '0', 'Error'],
+      'answer': '2',
+      'explanation': 'The list contains 2 elements, so len(items) outputs 2.',
+    };
   }
 }
 

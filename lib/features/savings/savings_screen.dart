@@ -193,9 +193,68 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
     }
   }
 
+  Future<void> _quickDeposit(SavingsGoalModel goal, int pesos) async {
+    final centavos = pesos * 100;
+    final now = DateTime.now().toUtc();
+    await ref
+        .read(savingsGoalsProvider.notifier)
+        .upsert(
+          goal.copyWith(
+            savedCentavos: goal.savedCentavos + centavos,
+            updatedAt: now,
+          ),
+        );
+    await ref
+        .read(transactionsProvider.notifier)
+        .upsert(
+          LedgerTransactionModel(
+            id: _uuid.v4(),
+            title: 'Saved to ${goal.name}',
+            type: TransactionType.savingsTransferIn,
+            amountCentavos: centavos,
+            category: 'Savings',
+            paymentMethod: 'Allocation',
+            occurredAt: now,
+            savingsGoalId: goal.id,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Added ₱$pesos to ${goal.name}!')),
+      );
+    }
+  }
+
+  Future<void> _deleteGoal(SavingsGoalModel goal) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Savings Goal?'),
+        content: Text('Remove "${goal.name}" from your active goals?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirm == true && mounted) {
+      await ref.read(savingsGoalsProvider.notifier).remove(goal.id);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final goals = ref.watch(savingsGoalsProvider);
+    final prefs = ref.watch(preferencesProvider);
+    final animate = !prefs.performanceMode;
     final history = ref
         .watch(transactionsProvider)
         .where(
@@ -209,6 +268,16 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
         ? 0
         : (_simTargetPesos / _simWeeklyPesos).ceil();
 
+    int totalSavedCentavos = 0;
+    int totalTargetCentavos = 0;
+    for (final g in goals) {
+      totalSavedCentavos += g.savedCentavos;
+      totalTargetCentavos += g.targetCentavos;
+    }
+    final overallRatio = totalTargetCentavos <= 0
+        ? 0.0
+        : (totalSavedCentavos / totalTargetCentavos).clamp(0.0, 1.0);
+
     return Scaffold(
       appBar: AppBar(title: const Text('SaveSnap & Virtual Envelopes')),
       floatingActionButton: FloatingActionButton.extended(
@@ -219,15 +288,67 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
         children: [
-          const GlassCard(
-            child: Text(
-              'Virtual Envelopes & Goals track your personal cash allocations only. DeadlineSnap is not a bank and holds no funds.',
+          AnimatedReveal(
+            index: 0,
+            enabled: animate,
+            child: FuturisticHeroBanner(
+              colors: const [
+                Color(0xFF0E7490),
+                Color(0xFF1D4ED8),
+                Color(0xFF4C1D95),
+              ],
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.savings_rounded, color: AppColors.cyan),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Total Saved Across ${goals.length} Goals',
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                          color: Colors.white70,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  AnimatedPhpText(
+                    centavos: totalSavedCentavos,
+                    style: Theme.of(context).textTheme.headlineLarge?.copyWith(
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(begin: 0, end: overallRatio),
+                    duration: const Duration(milliseconds: 350),
+                    builder: (context, val, _) => ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: LinearProgressIndicator(
+                        value: val,
+                        minHeight: 8,
+                        backgroundColor: Colors.black26,
+                        color: AppColors.emerald,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Target pool: ${AppStrings.formatPhpFromCentavos(totalTargetCentavos)} (${(overallRatio * 100).toStringAsFixed(0)}%) · Virtual allocations only (not a bank)',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Colors.white70,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           if (!_reminderDismissed && goals.isNotEmpty) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             GlassCard(
-              borderColor: AppColors.cyan,
+              borderColor: AppColors.cyan.withValues(alpha: 0.45),
+              glowColor: AppColors.cyan,
               child: Row(
                 children: [
                   const Icon(
@@ -237,7 +358,7 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                   const SizedBox(width: 10),
                   const Expanded(
                     child: Text(
-                      'Weekly Savings Check-in: Record your planned allocation when ready.',
+                      'Weekly Savings Check-in: Tap +₱50 / +₱100 / +₱500 on any envelope to log a quick allocation.',
                     ),
                   ),
                   TextButton(
@@ -249,80 +370,114 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
             ),
           ],
           const SizedBox(height: 12),
-          for (final g in goals)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: GlassCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            g.name,
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                        ),
-                        if (g.isEmergencyFund)
-                          const Chip(label: Text('Emergency')),
-                        if (g.isEnvelope) const Chip(label: Text('Envelope')),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      '${AppStrings.formatPhpFromCentavos(g.savedCentavos)} / ${AppStrings.formatPhpFromCentavos(g.targetCentavos)} (${(g.progressRatio * 100).toStringAsFixed(0)}%)',
-                    ),
-                    const SizedBox(height: 6),
-                    LinearProgressIndicator(value: g.progressRatio),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        FilledButton.tonal(
-                          onPressed: () =>
-                              _recordAllocation(g, isDeposit: true),
-                          child: const Text('Add Allocation'),
-                        ),
-                        OutlinedButton(
-                          onPressed: g.savedCentavos > 0
-                              ? () => _recordAllocation(g, isDeposit: false)
-                              : null,
-                          child: const Text('Withdraw / Correct'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+          if (goals.isEmpty)
+            GlassCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'No Savings Goals Yet',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Create a savings goal or emergency fund envelope to track your pesos visually.',
+                  ),
+                  const SizedBox(height: 10),
+                  FilledButton.icon(
+                    onPressed: _openCreateGoal,
+                    icon: const Icon(Icons.add_rounded),
+                    label: const Text('Create First Goal'),
+                  ),
+                ],
               ),
             ),
+          for (int i = 0; i < goals.length; i++)
+            _buildGoalCard(context, goals[i], i, animate),
           const SizedBox(height: 8),
-          GlassCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Savings Simulator (Arithmetic Only)',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 6),
-                Text('Target: ₱$_simTargetPesos · Weekly: ₱$_simWeeklyPesos'),
-                Slider(
-                  min: 50,
-                  max: 2000,
-                  divisions: 39,
-                  value: _simWeeklyPesos.toDouble(),
-                  onChanged: (v) => setState(() => _simWeeklyPesos = v.round()),
-                ),
-                Slider(
-                  min: 500,
-                  max: 20000,
-                  divisions: 39,
-                  value: _simTargetPesos.toDouble(),
-                  onChanged: (v) => setState(() => _simTargetPesos = v.round()),
-                ),
-                Text('Estimated timeline: $simWeeks weeks'),
-              ],
+          AnimatedReveal(
+            index: 2,
+            enabled: animate,
+            child: GlassCard(
+              borderColor: AppColors.cyan.withValues(alpha: 0.35),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.auto_graph_rounded,
+                        color: AppColors.cyan,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Savings Timeline Simulator',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: AppColors.cyan.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: AppColors.cyan.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 220),
+                      child: Row(
+                        key: ValueKey('$simWeeks-$_simTargetPesos-$_simWeeklyPesos'),
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Target: ₱$_simTargetPesos · ₱$_simWeeklyPesos / week',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Estimated: $simWeeks weeks',
+                                  style: Theme.of(context).textTheme.titleLarge
+                                      ?.copyWith(
+                                        color: AppColors.cyan,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(
+                            Icons.timelapse_rounded,
+                            color: AppColors.cyan,
+                            size: 28,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Slider(
+                    min: 50,
+                    max: 2000,
+                    divisions: 39,
+                    value: _simWeeklyPesos.toDouble(),
+                    onChanged: (v) => setState(() => _simWeeklyPesos = v.round()),
+                  ),
+                  Slider(
+                    min: 500,
+                    max: 20000,
+                    divisions: 39,
+                    value: _simTargetPesos.toDouble(),
+                    onChanged: (v) => setState(() => _simTargetPesos = v.round()),
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 12),
@@ -345,12 +500,140 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       title: Text(h.title),
-                      trailing: Text(h.money.format()),
+                      trailing: Text(
+                        h.money.format(),
+                        style: const TextStyle(
+                          color: AppColors.emerald,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildGoalCard(
+    BuildContext context,
+    SavingsGoalModel g,
+    int index,
+    bool animate,
+  ) {
+    final accent = g.isEmergencyFund ? AppColors.amber : AppColors.emerald;
+    final remaining = (g.targetCentavos - g.savedCentavos).clamp(
+      0,
+      Money.maxCentavos,
+    );
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AnimatedReveal(
+        index: index.clamp(0, 6),
+        enabled: animate,
+        child: GlassCard(
+          borderColor: accent.withValues(alpha: 0.35),
+          glowColor: accent,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      g.isEmergencyFund
+                          ? Icons.health_and_safety_rounded
+                          : Icons.account_balance_wallet_rounded,
+                      color: accent,
+                      size: 18,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      g.name,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  if (g.isEmergencyFund)
+                    const Chip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text('Emergency'),
+                    ),
+                  if (g.isEnvelope)
+                    const Chip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text('Envelope'),
+                    ),
+                  IconButton(
+                    tooltip: 'Delete goal',
+                    icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                    onPressed: () => _deleteGoal(g),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Text(
+                    '${AppStrings.formatPhpFromCentavos(g.savedCentavos)} / ${AppStrings.formatPhpFromCentavos(g.targetCentavos)}',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      color: accent,
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    '${(g.progressRatio * 100).toStringAsFixed(0)}% · Left ${AppStrings.formatPhpFromCentavos(remaining)}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0, end: g.progressRatio),
+                duration: const Duration(milliseconds: 350),
+                builder: (context, val, _) => ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: LinearProgressIndicator(
+                    value: val,
+                    minHeight: 8,
+                    color: accent,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final preset in const [50, 100, 500])
+                    ActionChip(
+                      avatar: const Icon(Icons.add_rounded, size: 16),
+                      label: Text('+₱$preset'),
+                      onPressed: () => _quickDeposit(g, preset),
+                    ),
+                  FilledButton.tonal(
+                    onPressed: () => _recordAllocation(g, isDeposit: true),
+                    child: const Text('Add Custom'),
+                  ),
+                  OutlinedButton(
+                    onPressed: g.savedCentavos > 0
+                        ? () => _recordAllocation(g, isDeposit: false)
+                        : null,
+                    child: const Text('Withdraw'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

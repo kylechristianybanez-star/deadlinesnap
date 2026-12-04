@@ -178,8 +178,36 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
     super.dispose();
   }
 
+  void _backspace() {
+    final text = _exprCtrl.text;
+    if (text.isEmpty) return;
+    setState(() {
+      _exprCtrl.text = text.substring(0, text.length - 1);
+      _exprCtrl.selection = TextSelection.collapsed(
+        offset: _exprCtrl.text.length,
+      );
+    });
+  }
+
+  void _appendToken(String token) {
+    setState(() {
+      _exprCtrl.text += token;
+      _exprCtrl.selection = TextSelection.collapsed(
+        offset: _exprCtrl.text.length,
+      );
+    });
+  }
+
+  String _formatCalcValue(double v) {
+    return v == v.truncateToDouble()
+        ? v.toStringAsFixed(0)
+        : v.toStringAsFixed(6).replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+  }
+
   @override
   Widget build(BuildContext context) {
+    final prefs = ref.watch(preferencesProvider);
+    final animate = !prefs.performanceMode;
     final live = SafeCalculatorEngine.evaluate(
       _exprCtrl.text,
       degrees: _degrees,
@@ -187,20 +215,29 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
     final int? centavos = live.isOk && live.value! > 0
         ? (live.value! * 100).round().clamp(1, Money.maxCentavos)
         : null;
+    final displayResult = live.isOk
+        ? '= ${_formatCalcValue(live.value!)}'
+        : (_exprCtrl.text.trim().isEmpty ? '= 0' : (live.error ?? ''));
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Safe Calculator'),
         actions: [
-          TextButton(
-            onPressed: () => setState(() => _degrees = !_degrees),
-            child: Text(_degrees ? 'DEG' : 'RAD'),
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: ChoiceChip(
+              label: Text(_degrees ? 'DEG' : 'RAD'),
+              selected: true,
+              onSelected: (_) => setState(() => _degrees = !_degrees),
+            ),
           ),
-          IconButton(
-            tooltip: 'Toggle Scientific Keypad',
-            onPressed: () => setState(() => _scientific = !_scientific),
-            icon: Icon(
-              _scientific ? Icons.functions_rounded : Icons.calculate_rounded,
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilterChip(
+              avatar: const Icon(Icons.functions_rounded, size: 16),
+              label: const Text('Sci'),
+              selected: _scientific,
+              onSelected: (v) => setState(() => _scientific = v),
             ),
           ),
         ],
@@ -208,118 +245,273 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          GlassCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TextField(
-                  controller: _exprCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Expression',
-                    hintText: 'e.g., (120 + 45.50) * 2 or sin(30) + sqrt(16)',
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  live.isOk
-                      ? '= ${live.value!.toStringAsFixed(live.value! == live.value!.truncateToDouble() ? 0 : 6)}'
-                      : (live.error ?? ''),
-                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                    color: live.isOk ? AppColors.cyan : AppColors.amber,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final tok in [
-                      '7',
-                      '8',
-                      '9',
-                      '/',
-                      '4',
-                      '5',
-                      '6',
-                      '*',
-                      '1',
-                      '2',
-                      '3',
-                      '-',
-                      '0',
-                      '.',
-                      '(',
-                      ')',
-                      '+',
-                      '^',
-                      '!',
-                      if (_scientific) ...[
-                        'sin(',
-                        'cos(',
-                        'tan(',
-                        'sqrt(',
-                        'ln(',
-                        'log(',
-                        'pi',
-                        'e',
-                      ],
-                    ])
-                      OutlinedButton(
-                        onPressed: () => setState(() => _exprCtrl.text += tok),
-                        child: Text(tok),
-                      ),
-                    FilledButton(
-                      onPressed: _evaluateAndSave,
-                      child: const Text('='),
-                    ),
-                    TextButton(
-                      onPressed: () => setState(() => _exprCtrl.clear()),
-                      child: const Text('Clear'),
-                    ),
-                  ],
-                ),
+          AnimatedReveal(
+            index: 0,
+            enabled: animate,
+            child: FuturisticHeroBanner(
+              colors: const [
+                Color(0xFF090F22),
+                Color(0xFF131D38),
+                Color(0xFF172554),
               ],
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: _exprCtrl,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 18,
+                      color: Colors.white,
+                    ),
+                    decoration: InputDecoration(
+                      filled: true,
+                      fillColor: Colors.black26,
+                      labelText: 'Expression',
+                      labelStyle: const TextStyle(color: AppColors.slateMuted),
+                      hintText: 'e.g., (120 + 45.50) * 2 or sin(30) + sqrt(16)',
+                      hintStyle: const TextStyle(color: Colors.white38),
+                      suffixIcon: _exprCtrl.text.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Clear expression',
+                              onPressed: () => setState(() => _exprCtrl.clear()),
+                              icon: const Icon(
+                                Icons.close_rounded,
+                                color: Colors.white70,
+                              ),
+                            ),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                    onSubmitted: (_) => _evaluateAndSave(),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 180),
+                          child: Align(
+                            key: ValueKey(displayResult),
+                            alignment: Alignment.centerRight,
+                            child: Text(
+                              displayResult,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.right,
+                              style: Theme.of(context).textTheme.headlineMedium
+                                  ?.copyWith(
+                                    color: live.isOk || _exprCtrl.text.isEmpty
+                                        ? AppColors.cyan
+                                        : AppColors.amber,
+                                    fontFamily: 'SpaceGrotesk',
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (live.isOk) ...[
+                        const SizedBox(width: 8),
+                        IconButton(
+                          tooltip: 'Copy live result',
+                          onPressed: () {
+                            Clipboard.setData(
+                              ClipboardData(text: _formatCalcValue(live.value!)),
+                            );
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Result copied.')),
+                            );
+                          },
+                          icon: const Icon(
+                            Icons.copy_rounded,
+                            color: AppColors.cyan,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              FilledButton.tonal(
-                onPressed: centavos == null
-                    ? null
-                    : () => showConfirmedTransactionDialog(
-                        context: context,
-                        ref: ref,
-                        initialType: TransactionType.expense,
-                        initialCentavos: centavos,
+          AnimatedCrossFade(
+            duration: const Duration(milliseconds: 220),
+            crossFadeState: _scientific
+                ? CrossFadeState.showFirst
+                : CrossFadeState.showSecond,
+            firstChild: Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: GlassCard(
+                borderColor: AppColors.violet.withValues(alpha: 0.4),
+                padding: const EdgeInsets.all(10),
+                child: Column(
+                  children: [
+                    _keypadRow(context, [
+                      _CalcKey('sin(', 'sin', accent: AppColors.violetSoft),
+                      _CalcKey('cos(', 'cos', accent: AppColors.violetSoft),
+                      _CalcKey('tan(', 'tan', accent: AppColors.violetSoft),
+                      _CalcKey('sqrt(', '√', accent: AppColors.violetSoft),
+                    ]),
+                    const SizedBox(height: 8),
+                    _keypadRow(context, [
+                      _CalcKey('ln(', 'ln', accent: AppColors.violetSoft),
+                      _CalcKey('log(', 'log', accent: AppColors.violetSoft),
+                      _CalcKey('pi', 'π', accent: AppColors.cyan),
+                      _CalcKey('e', 'e', accent: AppColors.cyan),
+                    ]),
+                  ],
+                ),
+              ),
+            ),
+            secondChild: const SizedBox.shrink(),
+          ),
+          AnimatedReveal(
+            index: 1,
+            enabled: animate,
+            child: GlassCard(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                children: [
+                  _keypadRow(context, [
+                    _CalcKey('AC', 'AC', accent: AppColors.coral, onPressed: () => setState(() => _exprCtrl.clear())),
+                    _CalcKey('⌫', '⌫', accent: AppColors.amber, onPressed: _backspace),
+                    const _CalcKey('(', '(', accent: AppColors.cyan),
+                    const _CalcKey(')', ')', accent: AppColors.cyan),
+                  ]),
+                  const SizedBox(height: 8),
+                  _keypadRow(context, [
+                    const _CalcKey('7', '7'),
+                    const _CalcKey('8', '8'),
+                    const _CalcKey('9', '9'),
+                    const _CalcKey('/', '÷', accent: AppColors.cyan),
+                  ]),
+                  const SizedBox(height: 8),
+                  _keypadRow(context, [
+                    const _CalcKey('4', '4'),
+                    const _CalcKey('5', '5'),
+                    const _CalcKey('6', '6'),
+                    const _CalcKey('*', '×', accent: AppColors.cyan),
+                  ]),
+                  const SizedBox(height: 8),
+                  _keypadRow(context, [
+                    const _CalcKey('1', '1'),
+                    const _CalcKey('2', '2'),
+                    const _CalcKey('3', '3'),
+                    const _CalcKey('-', '−', accent: AppColors.cyan),
+                  ]),
+                  const SizedBox(height: 8),
+                  _keypadRow(context, [
+                    const _CalcKey('0', '0'),
+                    const _CalcKey('.', '.'),
+                    const _CalcKey('/100', '%', accent: AppColors.cyan),
+                    const _CalcKey('+', '+', accent: AppColors.cyan),
+                  ]),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _buildKeyButton(
+                          context,
+                          const _CalcKey('^', '^', accent: AppColors.violetSoft),
+                        ),
                       ),
-                child: const Text('Add to Expenses'),
-              ),
-              FilledButton.tonal(
-                onPressed: centavos == null
-                    ? null
-                    : () => _addToSavings(centavos),
-                child: const Text('Add to Savings'),
-              ),
-              FilledButton.tonal(
-                onPressed: centavos == null
-                    ? null
-                    : () => showConfirmedTransactionDialog(
-                        context: context,
-                        ref: ref,
-                        initialType: TransactionType.income,
-                        initialCentavos: centavos,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _buildKeyButton(
+                          context,
+                          const _CalcKey('!', '!', accent: AppColors.violetSoft),
+                        ),
                       ),
-                child: const Text('Add to Income'),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: SizedBox(
+                          height: 52,
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.emerald,
+                              foregroundColor: AppColors.deepSpace,
+                            ),
+                            onPressed: _evaluateAndSave,
+                            icon: const Icon(Icons.drag_handle_rounded),
+                            label: const Text(
+                              'Equals & Save',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
-              OutlinedButton(
-                onPressed: _splitAndSave,
-                child: const Text('Split & Save'),
+            ),
+          ),
+          const SizedBox(height: 12),
+          AnimatedReveal(
+            index: 2,
+            enabled: animate,
+            child: GlassCard(
+              borderColor: AppColors.emerald.withValues(alpha: 0.30),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Send Result to Money Ledger',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: centavos == null
+                            ? null
+                            : () => showConfirmedTransactionDialog(
+                                context: context,
+                                ref: ref,
+                                initialType: TransactionType.expense,
+                                initialCentavos: centavos,
+                              ),
+                        icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                        label: const Text('Add to Expenses'),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed: centavos == null
+                            ? null
+                            : () => _addToSavings(centavos),
+                        icon: const Icon(Icons.savings_rounded, size: 18),
+                        label: const Text('Add to Savings'),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed: centavos == null
+                            ? null
+                            : () => showConfirmedTransactionDialog(
+                                context: context,
+                                ref: ref,
+                                initialType: TransactionType.income,
+                                initialCentavos: centavos,
+                              ),
+                        icon: const Icon(
+                          Icons.arrow_downward_rounded,
+                          size: 18,
+                        ),
+                        label: const Text('Add to Income'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _splitAndSave,
+                        icon: const Icon(Icons.call_split_rounded, size: 18),
+                        label: const Text('Split & Save'),
+                      ),
+                    ],
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
           const SizedBox(height: 12),
           GlassCard(
@@ -344,24 +536,34 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
                     ),
                   ],
                 ),
-                for (final h in _history.take(8))
-                  ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text('${h['expression']} = ${h['result']}'),
-                    trailing: IconButton(
-                      tooltip: 'Copy result',
-                      icon: const Icon(Icons.copy_rounded, size: 18),
-                      onPressed: () {
-                        Clipboard.setData(
-                          ClipboardData(text: '${h['result']}'),
-                        );
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Copied result.')),
-                        );
-                      },
+                if (_history.isEmpty)
+                  Text(
+                    'Tap "Equals & Save" to store expressions in your local history.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else
+                  for (final h in _history.take(8))
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text('${h['expression']} = ${h['result']}'),
+                      subtitle: const Text('Tap to load expression'),
+                      onTap: () => setState(() {
+                        _exprCtrl.text = (h['expression'] ?? '').toString();
+                      }),
+                      trailing: IconButton(
+                        tooltip: 'Copy result',
+                        icon: const Icon(Icons.copy_rounded, size: 18),
+                        onPressed: () {
+                          Clipboard.setData(
+                            ClipboardData(text: '${h['result']}'),
+                          );
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Copied result.')),
+                          );
+                        },
+                      ),
                     ),
-                  ),
               ],
             ),
           ),
@@ -369,6 +571,63 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
       ),
     );
   }
+
+  Widget _keypadRow(BuildContext context, List<_CalcKey> keys) {
+    return Row(
+      children: [
+        for (int i = 0; i < keys.length; i++) ...[
+          if (i > 0) const SizedBox(width: 8),
+          Expanded(child: _buildKeyButton(context, keys[i])),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildKeyButton(BuildContext context, _CalcKey key) {
+    final theme = Theme.of(context);
+    final accent = key.accent;
+    return SizedBox(
+      height: 52,
+      child: Material(
+        color: accent != null
+            ? accent.withValues(alpha: 0.16)
+            : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: key.onPressed ?? () => _appendToken(key.token),
+          child: Container(
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: accent != null
+                    ? accent.withValues(alpha: 0.35)
+                    : theme.colorScheme.outline,
+              ),
+            ),
+            child: Text(
+              key.label,
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                color: accent ?? theme.colorScheme.onSurface,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CalcKey {
+  const _CalcKey(this.token, this.label, {this.accent, this.onPressed});
+
+  final String token;
+  final String label;
+  final Color? accent;
+  final VoidCallback? onPressed;
 }
 
 /// #70 Unit Converter.

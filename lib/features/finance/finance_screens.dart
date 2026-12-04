@@ -214,13 +214,54 @@ Future<bool> showConfirmedTransactionDialog({
 }
 
 /// #42 ExpenseSnap, #43 Income Tracker, #59 Financial Reports (CSV/PDF).
-class FinanceReportsScreen extends ConsumerWidget {
+class FinanceReportsScreen extends ConsumerStatefulWidget {
   const FinanceReportsScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<FinanceReportsScreen> createState() =>
+      _FinanceReportsScreenState();
+}
+
+class _FinanceReportsScreenState extends ConsumerState<FinanceReportsScreen> {
+  String _filter = 'all';
+  String _searchQuery = '';
+
+  static const _catColors = [
+    AppColors.coral,
+    AppColors.cyan,
+    AppColors.amber,
+    AppColors.violet,
+    AppColors.emerald,
+    Color(0xFF38BDF8),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
     final txs = ref.watch(transactionsProvider);
+    final prefs = ref.watch(preferencesProvider);
+    final animate = !prefs.performanceMode;
     final summary = LedgerAnalyticsEngine.summarize(txs);
+
+    final filtered = txs.where((t) {
+      final matchesFilter = switch (_filter) {
+        'expense' => t.type == TransactionType.expense,
+        'income' => t.type == TransactionType.income,
+        'savings' =>
+          t.type == TransactionType.savingsTransferIn ||
+              t.type == TransactionType.savingsTransferOut,
+        _ => true,
+      };
+      final q = _searchQuery.trim().toLowerCase();
+      final matchesSearch =
+          q.isEmpty ||
+          t.title.toLowerCase().contains(q) ||
+          t.category.toLowerCase().contains(q) ||
+          t.paymentMethod.toLowerCase().contains(q);
+      return matchesFilter && matchesSearch;
+    }).toList();
+
+    final categoryEntries = summary.expenseByCategory.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
 
     return Scaffold(
       appBar: AppBar(
@@ -253,74 +294,378 @@ class FinanceReportsScreen extends ConsumerWidget {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
         children: [
-          GlassCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Exact Centavo Ledger Summary',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Income: ${AppStrings.formatPhpFromCentavos(summary.incomeCentavos)}',
-                ),
-                Text(
-                  'Expenses: ${AppStrings.formatPhpFromCentavos(summary.expenseCentavos)}',
-                ),
-                Text(
-                  'Net Savings Allocations: ${AppStrings.formatPhpFromCentavos(summary.savingsNetCentavos)}',
-                ),
-                Text(
-                  'Net Cash Balance: ${AppStrings.formatPhpFromCentavos(summary.netCashCentavos)}',
-                  style: Theme.of(context).textTheme.titleSmall,
-                ),
+          AnimatedReveal(
+            index: 0,
+            enabled: animate,
+            child: FuturisticHeroBanner(
+              colors: const [
+                Color(0xFF0F172A),
+                Color(0xFF1E1B4B),
+                Color(0xFF065F46),
               ],
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.account_balance_wallet_rounded,
+                        color: AppColors.emerald,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Net Cash Balance',
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                          color: Colors.white70,
+                        ),
+                      ),
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black26,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          '${txs.length} records',
+                          style: const TextStyle(
+                            color: AppColors.cyan,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  AnimatedPhpText(
+                    centavos: summary.netCashCentavos,
+                    style: Theme.of(context).textTheme.headlineLarge?.copyWith(
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppColors.coral,
+                            foregroundColor: AppColors.deepSpace,
+                          ),
+                          onPressed: () => showConfirmedTransactionDialog(
+                            context: context,
+                            ref: ref,
+                            initialType: TransactionType.expense,
+                          ),
+                          icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                          label: const Text('+ Expense'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppColors.emerald,
+                            foregroundColor: AppColors.deepSpace,
+                          ),
+                          onPressed: () => showConfirmedTransactionDialog(
+                            context: context,
+                            ref: ref,
+                            initialType: TransactionType.income,
+                          ),
+                          icon: const Icon(
+                            Icons.arrow_downward_rounded,
+                            size: 18,
+                          ),
+                          label: const Text('+ Income'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 12),
-          if (txs.isEmpty)
-            const GlassCard(child: Text('No financial records yet.'))
-          else
-            for (final t in txs)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: GlassCard(
-                  child: ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(
-                      t.type == TransactionType.income
-                          ? Icons.arrow_downward_rounded
-                          : t.type == TransactionType.expense
-                          ? Icons.arrow_upward_rounded
-                          : Icons.savings_rounded,
-                      color: t.type == TransactionType.income
-                          ? AppColors.emerald
-                          : t.type == TransactionType.expense
-                          ? AppColors.coral
-                          : AppColors.cyan,
+          AnimatedReveal(
+            index: 1,
+            enabled: animate,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final narrow = constraints.maxWidth < 520;
+                final boxes = [
+                  FuturisticStatBox(
+                    label: 'Income',
+                    value: AppStrings.formatPhpFromCentavos(
+                      summary.incomeCentavos,
                     ),
-                    title: Text(t.title),
-                    subtitle: Text(
-                      '${t.category} · ${t.paymentMethod} · ${AppStrings.formatDate(t.occurredAt)}',
+                    icon: Icons.south_west_rounded,
+                    accent: AppColors.emerald,
+                  ),
+                  FuturisticStatBox(
+                    label: 'Expenses',
+                    value: AppStrings.formatPhpFromCentavos(
+                      summary.expenseCentavos,
                     ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
+                    icon: Icons.north_east_rounded,
+                    accent: AppColors.coral,
+                  ),
+                  FuturisticStatBox(
+                    label: 'Savings Net',
+                    value: AppStrings.formatPhpFromCentavos(
+                      summary.savingsNetCentavos,
+                    ),
+                    icon: Icons.savings_rounded,
+                    accent: AppColors.cyan,
+                  ),
+                ];
+                if (narrow) {
+                  return Column(
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(child: boxes[0]),
+                          const SizedBox(width: 10),
+                          Expanded(child: boxes[1]),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      boxes[2],
+                    ],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: boxes[0]),
+                    const SizedBox(width: 10),
+                    Expanded(child: boxes[1]),
+                    const SizedBox(width: 10),
+                    Expanded(child: boxes[2]),
+                  ],
+                );
+              },
+            ),
+          ),
+          if (categoryEntries.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            AnimatedReveal(
+              index: 2,
+              enabled: animate,
+              child: GlassCard(
+                borderColor: AppColors.violet.withValues(alpha: 0.35),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       children: [
-                        Text(t.money.format()),
-                        IconButton(
-                          tooltip: 'Delete record',
-                          icon: const Icon(Icons.delete_outline_rounded),
-                          onPressed: () => ref
-                              .read(transactionsProvider.notifier)
-                              .remove(t.id),
+                        const Icon(
+                          Icons.donut_large_rounded,
+                          color: AppColors.violetSoft,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Expense Breakdown by Category',
+                          style: Theme.of(context).textTheme.titleMedium,
                         ),
                       ],
                     ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 120,
+                          height: 120,
+                          child: PieChart(
+                            PieChartData(
+                              centerSpaceRadius: 28,
+                              sectionsSpace: 2,
+                              sections: [
+                                for (int i = 0; i < categoryEntries.length; i++)
+                                  PieChartSectionData(
+                                    value: categoryEntries[i].value.toDouble(),
+                                    color: _catColors[i % _catColors.length],
+                                    radius: 26,
+                                    showTitle: false,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              for (int i = 0; i < categoryEntries.length; i++)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        width: 10,
+                                        height: 10,
+                                        decoration: BoxDecoration(
+                                          color: _catColors[i % _catColors.length],
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          categoryEntries[i].key,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      Text(
+                                        AppStrings.formatPhpFromCentavos(
+                                          categoryEntries[i].value,
+                                        ),
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final chip in const [
+                ('all', 'All'),
+                ('expense', 'Expenses'),
+                ('income', 'Income'),
+                ('savings', 'Savings'),
+              ])
+                ChoiceChip(
+                  label: Text(chip.$2),
+                  selected: _filter == chip.$1,
+                  onSelected: (_) => setState(() => _filter = chip.$1),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.search_rounded),
+              hintText: 'Search by title, category, or method...',
+            ),
+            onChanged: (v) => setState(() => _searchQuery = v),
+          ),
+          const SizedBox(height: 12),
+          if (filtered.isEmpty)
+            GlassCard(
+              child: Text(
+                txs.isEmpty
+                    ? 'No financial records yet. Tap + Expense or + Income above to start.'
+                    : 'No transactions match this filter.',
+              ),
+            )
+          else
+            for (int i = 0; i < filtered.length; i++)
+              _buildTxTile(context, filtered[i], i, animate),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTxTile(
+    BuildContext context,
+    LedgerTransactionModel t,
+    int index,
+    bool animate,
+  ) {
+    final isInc = t.type == TransactionType.income;
+    final isExp = t.type == TransactionType.expense;
+    final accent = isInc
+        ? AppColors.emerald
+        : (isExp ? AppColors.coral : AppColors.cyan);
+    final sign = isInc ? '+' : (isExp ? '-' : '');
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: AnimatedReveal(
+        index: index.clamp(0, 6),
+        enabled: animate,
+        child: GlassCard(
+          borderColor: accent.withValues(alpha: 0.28),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: accent.withValues(alpha: 0.35)),
+                ),
+                child: Icon(
+                  isInc
+                      ? Icons.arrow_downward_rounded
+                      : (isExp
+                            ? Icons.arrow_upward_rounded
+                            : Icons.savings_rounded),
+                  color: accent,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      t.title,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${t.category} · ${t.paymentMethod} · ${AppStrings.formatDate(t.occurredAt)}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '$sign${t.money.format()}',
+                  style: TextStyle(
+                    color: accent,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
-        ],
+              IconButton(
+                tooltip: 'Delete record',
+                icon: const Icon(Icons.delete_outline_rounded),
+                onPressed: () =>
+                    ref.read(transactionsProvider.notifier).remove(t.id),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -465,36 +810,86 @@ class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          GlassCard(
-            borderColor: thresholdHit ? AppColors.amber : AppColors.emerald,
+          FuturisticHeroBanner(
+            colors: thresholdHit
+                ? const [Color(0xFF7C2D12), Color(0xFFB45309), Color(0xFF9A3412)]
+                : const [Color(0xFF064E3B), Color(0xFF0F766E), Color(0xFF1E3A8A)],
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   'Allowance Remaining ($_periodDays-day period)',
-                  style: Theme.of(context).textTheme.titleMedium,
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    color: Colors.white70,
+                  ),
                 ),
                 const SizedBox(height: 6),
-                Text(
-                  AppStrings.formatPhpFromCentavos(remaining),
-                  style: Theme.of(context).textTheme.headlineMedium,
+                AnimatedPhpText(
+                  centavos: remaining,
+                  style: Theme.of(context).textTheme.headlineLarge?.copyWith(
+                    color: Colors.white,
+                  ),
                 ),
-                const SizedBox(height: 6),
-                LinearProgressIndicator(value: (usedPct / 100).clamp(0.0, 1.0)),
+                const SizedBox(height: 10),
+                TweenAnimationBuilder<double>(
+                  tween: Tween(
+                    begin: 0,
+                    end: (usedPct / 100).clamp(0.0, 1.0),
+                  ),
+                  duration: const Duration(milliseconds: 350),
+                  builder: (context, v, _) => ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: LinearProgressIndicator(
+                      value: v,
+                      minHeight: 9,
+                      backgroundColor: Colors.black26,
+                      color: thresholdHit ? AppColors.amber : AppColors.emerald,
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 8),
                 Text(
                   'Spent ${AppStrings.formatPhpFromCentavos(summary.expenseCentavos)} of ${AppStrings.formatPhpFromCentavos(_allowanceCentavos)} (${usedPct.toStringAsFixed(0)}%)',
+                  style: const TextStyle(color: Colors.white),
                 ),
                 if (thresholdHit)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
                     child: Text(
                       'Notice: Spending reached $_alertThresholdPct% threshold.',
-                      style: const TextStyle(color: AppColors.amber),
+                      style: const TextStyle(
+                        color: AppColors.amber,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
               ],
             ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: FuturisticStatBox(
+                  label: 'Daily Safe Spend',
+                  value: AppStrings.formatPhpFromCentavos(
+                    remaining > 0 ? (remaining / _periodDays).round() : 0,
+                  ),
+                  icon: Icons.today_rounded,
+                  accent: AppColors.cyan,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FuturisticStatBox(
+                  label: 'Alert Threshold',
+                  value: '$_alertThresholdPct%',
+                  icon: Icons.notifications_active_rounded,
+                  accent: thresholdHit ? AppColors.amber : AppColors.emerald,
+                  onTap: _editBudget,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           GlassCard(

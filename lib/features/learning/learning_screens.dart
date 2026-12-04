@@ -98,18 +98,59 @@ class ReviewerMakerScreen extends ConsumerStatefulWidget {
 class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
   final _titleCtrl = TextEditingController();
   final _sourceCtrl = TextEditingController();
+  final _countCtrl = TextEditingController(text: '10');
   String _difficulty = 'medium';
   String _language = 'en';
+  String _outputMode = 'reviewer_and_quiz';
+  String _codeLanguage = 'auto';
+  bool _instantCheck = true;
+  int _questionCount = 10;
+  Set<String> _selectedTypes = {
+    'multiple_choice',
+    'identification',
+    'fill_in_the_blank',
+    'true_false',
+    'enumeration',
+    'code_quiz',
+  };
+
   List<String> _summaryPoints = [];
   List<Map<String, String>> _flashcards = [];
   List<Map<String, dynamic>> _questions = [];
   String _groundingLabel = '';
+  String _progressLabel = '';
   bool _generating = false;
   bool _importingFile = false;
   String? _importedFileLabel;
   CancellationToken? _cancelToken;
-  int _correctCount = 0;
-  int _answeredCount = 0;
+
+  final Map<int, String> _selectedChoice = {};
+  final Map<int, TextEditingController> _typedControllers = {};
+  final Map<int, bool> _checked = {};
+  final Map<int, bool> _isCorrect = {};
+  bool _examSubmitted = false;
+
+  static const _typeLabels = <String, String>{
+    'multiple_choice': 'Multiple Choice',
+    'identification': 'Identification',
+    'fill_in_the_blank': 'Fill in the Blank',
+    'true_false': 'True / False',
+    'enumeration': 'Enumeration',
+    'code_quiz': 'Code Quiz',
+  };
+
+  static const _codeLanguages = [
+    'auto',
+    'Python',
+    'Java',
+    'JavaScript',
+    'C#',
+    'C++',
+    'SQL',
+    'PHP',
+    'Dart',
+    'HTML/CSS',
+  ];
 
   Future<void> _importStudyFile() async {
     setState(() => _importingFile = true);
@@ -183,6 +224,114 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
     }
   }
 
+  void _resetQuizState() {
+    for (final c in _typedControllers.values) {
+      c.dispose();
+    }
+    _typedControllers.clear();
+    _selectedChoice.clear();
+    _checked.clear();
+    _isCorrect.clear();
+    _examSubmitted = false;
+  }
+
+  TextEditingController _controllerFor(int index) {
+    return _typedControllers.putIfAbsent(index, TextEditingController.new);
+  }
+
+  void _setQuestionCount(int value) {
+    final clamped = value.clamp(1, 50);
+    setState(() {
+      _questionCount = clamped;
+      _countCtrl.text = '$clamped';
+    });
+  }
+
+  String _normalizeAnswer(String s) {
+    return s
+        .toLowerCase()
+        .replaceAll(RegExp(r'[`".,:;!?()]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  bool _gradeAnswer(Map<String, dynamic> q, String userAnswer) {
+    final expectedRaw = (q['answer'] ?? '').toString().trim();
+    final userNorm = _normalizeAnswer(userAnswer);
+    final expNorm = _normalizeAnswer(expectedRaw);
+    if (userNorm.isEmpty || expNorm.isEmpty) return false;
+    if (userNorm == expNorm) return true;
+
+    final typeStr = (q['type'] ?? '').toString().toLowerCase();
+    if (typeStr.contains('enum')) {
+      final expectedParts = expectedRaw
+          .split(RegExp(r'[,;\n]+'))
+          .map(_normalizeAnswer)
+          .where((p) => p.isNotEmpty)
+          .toList();
+      if (expectedParts.isEmpty) return false;
+      final hits = expectedParts.where((p) => userNorm.contains(p)).length;
+      return hits >= (expectedParts.length / 2).ceil();
+    }
+    return false;
+  }
+
+  void _checkTypedQuestion(int index) {
+    if (index < 0 || index >= _questions.length) return;
+    final answer = _controllerFor(index).text;
+    if (answer.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Type your answer first or tap Reveal.')),
+      );
+      return;
+    }
+    final ok = _gradeAnswer(_questions[index], answer);
+    setState(() {
+      _checked[index] = true;
+      _isCorrect[index] = ok;
+    });
+  }
+
+  void _revealTypedQuestion(int index) {
+    if (index < 0 || index >= _questions.length) return;
+    final answer = _controllerFor(index).text;
+    final ok = answer.trim().isNotEmpty && _gradeAnswer(_questions[index], answer);
+    setState(() {
+      _checked[index] = true;
+      _isCorrect[index] = ok;
+    });
+  }
+
+  void _submitExam() {
+    setState(() {
+      _examSubmitted = true;
+      for (int i = 0; i < _questions.length; i++) {
+        final q = _questions[i];
+        final opts = (q['options'] as List?)?.cast<String>() ?? const [];
+        final userAns = opts.isNotEmpty
+            ? (_selectedChoice[i] ?? '')
+            : _controllerFor(i).text;
+        _checked[i] = true;
+        _isCorrect[i] =
+            userAns.trim().isNotEmpty && _gradeAnswer(q, userAns);
+      }
+    });
+  }
+
+  void _retryMissedOnly() {
+    final missed = <Map<String, dynamic>>[];
+    for (int i = 0; i < _questions.length; i++) {
+      if (_isCorrect[i] != true) {
+        missed.add(_questions[i]);
+      }
+    }
+    if (missed.isEmpty) return;
+    setState(() {
+      _questions = missed;
+      _resetQuizState();
+    });
+  }
+
   Future<void> _generateExtractiveReviewer() async {
     final text = _sourceCtrl.text.trim();
     if (text.isEmpty) {
@@ -191,9 +340,17 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
       );
       return;
     }
+
+    final parsedCount = int.tryParse(_countCtrl.text.trim()) ?? _questionCount;
+    final desiredCount = _outputMode == 'reviewer_only'
+        ? 0
+        : parsedCount.clamp(1, 50);
+    _questionCount = desiredCount == 0 ? _questionCount : desiredCount;
+
     final token = CancellationToken();
     setState(() {
       _generating = true;
+      _progressLabel = 'Preparing generator...';
       _cancelToken = token;
     });
 
@@ -203,40 +360,96 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
         (AppConfig.isAiGatewayConfigured && prefs.aiCloudConsent)
         ? prefs.preferredCloudAiProvider
         : null;
+    final typesList = _selectedTypes.length == _typeLabels.length
+        ? const <String>[]
+        : _selectedTypes.toList();
 
-    final res = await ref
-        .read(aiRouterProvider)
-        .route(
-          request: AiRequest(
-            requestId: _uuid.v4(),
-            accountId: 'guest',
-            taskKind: AiTaskKind.reviewerSummary,
-            sourceText: text,
-            language: _language,
-            difficulty: _difficulty,
-          ),
-          mode: prefs.aiMode,
-          isOnline: isOnline,
-          authorizedCloudDestinationId: destinationId,
-          cancelToken: token,
-        );
+    final collectedPoints = <String>[];
+    final collectedCards = <Map<String, String>>[];
+    final collectedQuestions = <Map<String, dynamic>>[];
+    final seenPrompts = <String>{};
+    var finalLabel = '';
+
+    final totalNeeded = _outputMode == 'reviewer_only' ? 0 : desiredCount;
+    final batches = totalNeeded <= 20
+        ? [totalNeeded]
+        : <int>[
+            for (int rem = totalNeeded; rem > 0; rem -= 20)
+              rem > 20 ? 20 : rem,
+          ];
+
+    for (int b = 0; b < batches.length; b++) {
+      if (token.isCancelled || !mounted) break;
+      final batchCount = batches[b];
+      if (mounted) {
+        setState(() {
+          _progressLabel = batches.length > 1
+              ? 'Generating batch ${b + 1} of ${batches.length} (${collectedQuestions.length}/$totalNeeded items)...'
+              : 'Generating $_outputMode content...';
+        });
+      }
+
+      final res = await ref
+          .read(aiRouterProvider)
+          .route(
+            request: AiRequest(
+              requestId: _uuid.v4(),
+              accountId: 'guest',
+              taskKind: AiTaskKind.reviewerSummary,
+              sourceText: text,
+              language: _language,
+              difficulty: _difficulty,
+              outputLength: _questionCount >= 15 ? 'detailed' : 'medium',
+              questionCount: batchCount == 0 ? 1 : batchCount,
+              questionTypes: typesList,
+              outputMode: b == 0 ? _outputMode : 'quiz_only',
+              codeLanguage: _codeLanguage,
+            ),
+            mode: prefs.aiMode,
+            isOnline: isOnline,
+            authorizedCloudDestinationId: destinationId,
+            cancelToken: token,
+          );
+
+      if (!res.ok) {
+        if (b == 0) {
+          if (!mounted) return;
+          setState(() {
+            _generating = false;
+            _progressLabel = '';
+            _cancelToken = null;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(res.errorMessage ?? 'Generation failed.')),
+          );
+          return;
+        }
+        break;
+      }
+
+      finalLabel = res.groundingLabel;
+      if (b == 0) {
+        collectedPoints.addAll(res.summaryPoints);
+        collectedCards.addAll(res.flashcards);
+      }
+      for (final q in res.questions) {
+        final promptKey = (q['prompt'] ?? '').toString().trim().toLowerCase();
+        if (promptKey.isNotEmpty && seenPrompts.add(promptKey)) {
+          collectedQuestions.add(q);
+        }
+      }
+    }
 
     if (!mounted) return;
     setState(() {
       _generating = false;
+      _progressLabel = '';
       _cancelToken = null;
-      if (res.ok) {
-        _summaryPoints = res.summaryPoints;
-        _flashcards = res.flashcards;
-        _questions = res.questions;
-        _groundingLabel = res.groundingLabel;
-        _correctCount = 0;
-        _answeredCount = 0;
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(res.errorMessage ?? 'Generation failed.')),
-        );
-      }
+      _summaryPoints = collectedPoints;
+      _flashcards = collectedCards;
+      _questions = _outputMode == 'reviewer_only' ? [] : collectedQuestions;
+      _groundingLabel = finalLabel;
+      _resetQuizState();
     });
   }
 
@@ -295,6 +508,8 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
   void dispose() {
     _titleCtrl.dispose();
     _sourceCtrl.dispose();
+    _countCtrl.dispose();
+    _resetQuizState();
     super.dispose();
   }
 
@@ -305,236 +520,780 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
         AppConfig.isAiGatewayConfigured &&
         prefs.aiCloudConsent &&
         prefs.aiMode != AiOperationMode.offlineOnly;
+    final showCodeLang =
+        _outputMode != 'reviewer_only' &&
+        _selectedTypes.contains('code_quiz');
+    final animate = !prefs.performanceMode;
+
+    var gradedCount = 0;
+    var correctTotal = 0;
+    var readyInExamCount = 0;
+    for (int i = 0; i < _questions.length; i++) {
+      if (_checked[i] == true) gradedCount++;
+      if (_isCorrect[i] == true) correctTotal++;
+      final opts = (_questions[i]['options'] as List?) ?? const [];
+      if (opts.isNotEmpty) {
+        if ((_selectedChoice[i] ?? '').isNotEmpty) readyInExamCount++;
+      } else if (_controllerFor(i).text.trim().isNotEmpty) {
+        readyInExamCount++;
+      }
+    }
+    final allGraded =
+        _questions.isNotEmpty && gradedCount == _questions.length;
+    final hasMissed = allGraded && correctTotal < _questions.length;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Reviewer Maker & Quiz')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          GlassCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Chip(
-                  avatar: Icon(
-                    usingCloud
-                        ? Icons.cloud_done_rounded
-                        : Icons.offline_bolt_rounded,
-                    size: 16,
-                  ),
-                  label: Text(
-                    usingCloud
-                        ? 'Free Cloud AI Gateway (${prefs.preferredCloudAiProvider.toUpperCase()}) · Offline Fallback'
-                        : 'Built-in Extractive / Template Mode (Zero-Cost)',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: (_generating || _importingFile)
-                          ? null
-                          : _importStudyFile,
-                      icon: const Icon(Icons.upload_file_rounded),
-                      label: Text(
-                        _importingFile ? 'Importing...' : 'Import PDF / File',
-                      ),
-                    ),
-                    if (_sourceCtrl.text.isNotEmpty ||
-                        _importedFileLabel != null)
-                      TextButton(
-                        onPressed: _generating
-                            ? null
-                            : () => setState(() {
-                                _sourceCtrl.clear();
-                                _importedFileLabel = null;
-                              }),
-                        child: const Text('Clear'),
-                      ),
-                    if (_importedFileLabel != null)
-                      Chip(
-                        avatar: const Icon(Icons.description_rounded, size: 16),
-                        label: Text(_importedFileLabel!),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _titleCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Reviewer Title',
-                    hintText: 'e.g., Biology Chapter 4 Reviewer',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _sourceCtrl,
-                  maxLines: 5,
-                  decoration: const InputDecoration(
-                    labelText: 'Source Notes / Extracted OCR Text',
-                    hintText: 'Paste lecture notes or definitions (sentences become grounded flashcards & quiz items)...',
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: _difficulty,
-                        decoration: const InputDecoration(
-                          labelText: 'Difficulty',
-                        ),
-                        items: const [
-                          DropdownMenuItem(value: 'easy', child: Text('Easy')),
-                          DropdownMenuItem(
-                            value: 'medium',
-                            child: Text('Medium'),
-                          ),
-                          DropdownMenuItem(value: 'hard', child: Text('Hard')),
-                        ],
-                        onChanged: (v) =>
-                            setState(() => _difficulty = v ?? 'medium'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: _language,
-                        decoration: const InputDecoration(
-                          labelText: 'Language',
-                        ),
-                        items: const [
-                          DropdownMenuItem(value: 'en', child: Text('English')),
-                          DropdownMenuItem(
-                            value: 'fil',
-                            child: Text('Filipino / Taglish'),
-                          ),
-                        ],
-                        onChanged: (v) => setState(() => _language = v ?? 'en'),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    FilledButton.icon(
-                      onPressed: _generating
-                          ? null
-                          : _generateExtractiveReviewer,
-                      icon: const Icon(Icons.auto_fix_high_rounded),
-                      label: Text(
-                        _generating
-                            ? 'Generating...'
-                            : 'Generate Reviewer & Quiz',
-                      ),
-                    ),
-                    if (_generating)
-                      TextButton(
-                        onPressed: () => _cancelToken?.cancel(),
-                        child: const Text('Cancel'),
-                      ),
-                    if (_summaryPoints.isNotEmpty)
-                      OutlinedButton.icon(
-                        onPressed: _saveReviewer,
-                        icon: const Icon(Icons.save_rounded),
-                        label: const Text('Save Locally'),
-                      ),
-                    if (_flashcards.isNotEmpty)
-                      OutlinedButton.icon(
-                        onPressed: _saveFlashcardsToDeck,
-                        icon: const Icon(Icons.style_rounded),
-                        label: Text('Save ${_flashcards.length} Cards'),
-                      ),
-                  ],
-                ),
-                if (_groundingLabel.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(
-                      _groundingLabel,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          if (_summaryPoints.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            GlassCard(
+          AnimatedReveal(
+            index: 0,
+            enabled: animate,
+            child: GlassCard(
+              borderColor: usingCloud
+                  ? AppColors.cyan.withValues(alpha: 0.40)
+                  : null,
+              glowColor: usingCloud ? AppColors.cyan : AppColors.violet,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'Source-Grounded Key Points (${_summaryPoints.length})',
-                    style: Theme.of(context).textTheme.titleMedium,
+                  Chip(
+                    avatar: Icon(
+                      usingCloud
+                          ? Icons.cloud_done_rounded
+                          : Icons.offline_bolt_rounded,
+                      size: 16,
+                      color: usingCloud ? AppColors.cyan : AppColors.emerald,
+                    ),
+                    label: Text(
+                      usingCloud
+                          ? 'Free Cloud AI (${prefs.preferredCloudAiProvider.toUpperCase()}) · Offline Fallback'
+                          : 'Built-in Extractive Engine (Zero-Cost)',
+                    ),
                   ),
-                  const SizedBox(height: 8),
-                  for (final p in _summaryPoints)
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: (_generating || _importingFile)
+                            ? null
+                            : _importStudyFile,
+                        icon: const Icon(Icons.upload_file_rounded),
+                        label: Text(
+                          _importingFile ? 'Importing...' : 'Import PDF / File',
+                        ),
+                      ),
+                      if (_sourceCtrl.text.isNotEmpty ||
+                          _importedFileLabel != null)
+                        TextButton(
+                          onPressed: _generating
+                              ? null
+                              : () => setState(() {
+                                  _sourceCtrl.clear();
+                                  _importedFileLabel = null;
+                                }),
+                          child: const Text('Clear'),
+                        ),
+                      if (_importedFileLabel != null)
+                        Chip(
+                          avatar: const Icon(
+                            Icons.description_rounded,
+                            size: 16,
+                          ),
+                          label: Text(_importedFileLabel!),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _titleCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Reviewer / Quiz Title',
+                      hintText: 'e.g., IT315 Module 6 Reviewer',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _sourceCtrl,
+                    maxLines: 5,
+                    decoration: const InputDecoration(
+                      labelText: 'Source Notes / Extracted File Text',
+                      hintText:
+                          'Upload a PDF, DOCX, PPTX, TXT or paste notes/code to generate flashcards & interactive quizzes...',
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'What to Generate',
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                  const SizedBox(height: 6),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(
+                        value: 'reviewer_and_quiz',
+                        label: Text('Both'),
+                        icon: Icon(Icons.auto_awesome_rounded, size: 16),
+                      ),
+                      ButtonSegment(
+                        value: 'quiz_only',
+                        label: Text('Quiz Only'),
+                        icon: Icon(Icons.quiz_rounded, size: 16),
+                      ),
+                      ButtonSegment(
+                        value: 'reviewer_only',
+                        label: Text('Reviewer'),
+                        icon: Icon(Icons.menu_book_rounded, size: 16),
+                      ),
+                    ],
+                    selected: {_outputMode},
+                    onSelectionChanged: (s) =>
+                        setState(() => _outputMode = s.first),
+                  ),
+                  if (_outputMode != 'reviewer_only') ...[
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Text(
+                          'Number of Quiz Items (1–50)',
+                          style: Theme.of(context).textTheme.labelMedium,
+                        ),
+                        const Spacer(),
+                        SizedBox(
+                          width: 78,
+                          child: TextField(
+                            controller: _countCtrl,
+                            keyboardType: TextInputType.number,
+                            textAlign: TextAlign.center,
+                            decoration: const InputDecoration(
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 8,
+                              ),
+                            ),
+                            onChanged: (v) {
+                              final parsed = int.tryParse(v.trim());
+                              if (parsed != null &&
+                                  parsed >= 1 &&
+                                  parsed <= 50) {
+                                setState(() => _questionCount = parsed);
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final preset in const [5, 10, 15, 20, 30])
+                          ChoiceChip(
+                            label: Text('$preset items'),
+                            selected: _questionCount == preset,
+                            onSelected: (_) => _setQuestionCount(preset),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      'Question Types (Pick one, several, or All)',
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        FilterChip(
+                          label: const Text('All Together'),
+                          selected:
+                              _selectedTypes.length == _typeLabels.length,
+                          onSelected: (all) {
+                            setState(() {
+                              _selectedTypes = all
+                                  ? _typeLabels.keys.toSet()
+                                  : {'multiple_choice'};
+                            });
+                          },
+                        ),
+                        for (final entry in _typeLabels.entries)
+                          FilterChip(
+                            avatar: entry.key == 'code_quiz'
+                                ? const Icon(Icons.code_rounded, size: 16)
+                                : null,
+                            label: Text(entry.value),
+                            selected: _selectedTypes.contains(entry.key),
+                            onSelected: (on) {
+                              setState(() {
+                                if (on) {
+                                  _selectedTypes.add(entry.key);
+                                } else if (_selectedTypes.length > 1) {
+                                  _selectedTypes.remove(entry.key);
+                                }
+                              });
+                            },
+                          ),
+                      ],
+                    ),
+                    AnimatedCrossFade(
+                      duration: const Duration(milliseconds: 220),
+                      crossFadeState: showCodeLang
+                          ? CrossFadeState.showFirst
+                          : CrossFadeState.showSecond,
+                      firstChild: Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: DropdownButtonFormField<String>(
+                          initialValue: _codeLanguage,
+                          decoration: const InputDecoration(
+                            labelText: 'Code Quiz Language',
+                            prefixIcon: Icon(Icons.terminal_rounded),
+                          ),
+                          items: _codeLanguages
+                              .map(
+                                (lang) => DropdownMenuItem(
+                                  value: lang,
+                                  child: Text(
+                                    lang == 'auto'
+                                        ? 'Auto-detect from notes'
+                                        : lang,
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: (v) =>
+                              setState(() => _codeLanguage = v ?? 'auto'),
+                        ),
+                      ),
+                      secondChild: const SizedBox.shrink(),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          initialValue: _difficulty,
+                          decoration: const InputDecoration(
+                            labelText: 'Difficulty',
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'easy',
+                              child: Text('Easy'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'medium',
+                              child: Text('Medium'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'hard',
+                              child: Text('Hard'),
+                            ),
+                          ],
+                          onChanged: (v) =>
+                              setState(() => _difficulty = v ?? 'medium'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          initialValue: _language,
+                          decoration: const InputDecoration(
+                            labelText: 'Language',
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'en',
+                              child: Text('English'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'fil',
+                              child: Text('Filipino / Taglish'),
+                            ),
+                          ],
+                          onChanged: (v) =>
+                              setState(() => _language = v ?? 'en'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_outputMode != 'reviewer_only') ...[
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: _instantCheck,
+                      onChanged: (v) => setState(() => _instantCheck = v),
+                      title: const Text('Instant Check Mode'),
+                      subtitle: Text(
+                        _instantCheck
+                            ? 'Reveals whether each answer is right immediately'
+                            : 'Exam Mode: answer everything first, then Submit Quiz',
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _generating
+                            ? null
+                            : _generateExtractiveReviewer,
+                        icon: const Icon(Icons.auto_fix_high_rounded),
+                        label: Text(
+                          _generating
+                              ? (_progressLabel.isNotEmpty
+                                    ? _progressLabel
+                                    : 'Generating...')
+                              : (_outputMode == 'reviewer_only'
+                                    ? 'Generate Reviewer'
+                                    : 'Generate ($_questionCount Items)'),
+                        ),
+                      ),
+                      if (_generating)
+                        TextButton(
+                          onPressed: () => _cancelToken?.cancel(),
+                          child: const Text('Cancel'),
+                        ),
+                      if (_summaryPoints.isNotEmpty || _questions.isNotEmpty)
+                        OutlinedButton.icon(
+                          onPressed: _saveReviewer,
+                          icon: const Icon(Icons.save_rounded),
+                          label: const Text('Save Locally'),
+                        ),
+                      if (_flashcards.isNotEmpty)
+                        OutlinedButton.icon(
+                          onPressed: _saveFlashcardsToDeck,
+                          icon: const Icon(Icons.style_rounded),
+                          label: Text('Save ${_flashcards.length} Cards'),
+                        ),
+                    ],
+                  ),
+                  if (_groundingLabel.isNotEmpty)
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Text('• $p'),
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        _groundingLabel,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
                     ),
                 ],
+              ),
+            ),
+          ),
+          if (_summaryPoints.isNotEmpty && _outputMode != 'quiz_only') ...[
+            const SizedBox(height: 14),
+            AnimatedReveal(
+              index: 1,
+              enabled: animate,
+              child: GlassCard(
+                borderColor: AppColors.emerald.withValues(alpha: 0.35),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.summarize_rounded,
+                          color: AppColors.emerald,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Study Key Points (${_summaryPoints.length})',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    for (final p in _summaryPoints)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text('• $p'),
+                      ),
+                  ],
+                ),
               ),
             ),
           ],
           if (_questions.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            GlassCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Practice Quiz (Score: $_correctCount/$_answeredCount)',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 8),
-                  for (final q in _questions)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '[${q['type']}] ${q['prompt']}',
-                            style: Theme.of(context).textTheme.titleSmall,
+            const SizedBox(height: 14),
+            AnimatedReveal(
+              index: 2,
+              enabled: animate,
+              child: FuturisticHeroBanner(
+                colors: const [
+                  Color(0xFF312E81),
+                  Color(0xFF1E3A8A),
+                  Color(0xFF0E7490),
+                ],
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.quiz_rounded, color: AppColors.cyan),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            allGraded
+                                ? 'Quiz Complete: $correctTotal / ${_questions.length} (${((correctTotal / _questions.length) * 100).round()}%)'
+                                : 'Interactive Quiz (${_questions.length} Items)',
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(color: Colors.white),
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Answer: ${q['answer']} · ${q['explanation']}',
-                            style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
                           ),
-                          const SizedBox(height: 4),
-                          Row(
-                            children: [
-                              OutlinedButton(
-                                onPressed: () => setState(() {
-                                  _answeredCount++;
-                                  _correctCount++;
-                                }),
-                                child: const Text('Got it right'),
-                              ),
-                              const SizedBox(width: 8),
-                              TextButton(
-                                onPressed: () =>
-                                    setState(() => _answeredCount++),
-                                child: const Text('Needs review'),
-                              ),
-                            ],
+                          decoration: BoxDecoration(
+                            color: Colors.black26,
+                            borderRadius: BorderRadius.circular(12),
                           ),
-                        ],
+                          child: Text(
+                            'Score: $correctTotal/${_questions.length}',
+                            style: const TextStyle(
+                              color: AppColors.emerald,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TweenAnimationBuilder<double>(
+                      tween: Tween(
+                        begin: 0,
+                        end: _questions.isEmpty
+                            ? 0
+                            : (_instantCheck ? gradedCount : readyInExamCount) /
+                                  _questions.length,
                       ),
+                      duration: const Duration(milliseconds: 280),
+                      builder: (context, val, _) => ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: LinearProgressIndicator(
+                          value: val.clamp(0.0, 1.0),
+                          minHeight: 8,
+                          backgroundColor: Colors.black26,
+                          color: AppColors.cyan,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (!_instantCheck && !_examSubmitted)
+                          FilledButton.icon(
+                            onPressed: _submitExam,
+                            icon: const Icon(Icons.fact_check_rounded),
+                            label: Text(
+                              'Submit Quiz ($readyInExamCount/${_questions.length})',
+                            ),
+                          ),
+                        if (hasMissed)
+                          FilledButton.tonalIcon(
+                            onPressed: _retryMissedOnly,
+                            icon: const Icon(Icons.refresh_rounded),
+                            label: const Text('Retry Missed Only'),
+                          ),
+                        OutlinedButton(
+                          onPressed: () => setState(_resetQuizState),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            side: const BorderSide(color: Colors.white38),
+                          ),
+                          child: const Text('Reset Answers'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            for (int i = 0; i < _questions.length; i++)
+              _buildQuestionCard(context, i, _questions[i], animate),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuestionCard(
+    BuildContext context,
+    int index,
+    Map<String, dynamic> q,
+    bool animate,
+  ) {
+    final typeLabel = (q['type'] ?? 'Question').toString();
+    final prompt = (q['prompt'] ?? '').toString();
+    final answer = (q['answer'] ?? '').toString();
+    final explanation = (q['explanation'] ?? '').toString();
+    final codeSnippet = (q['codeSnippet'] ?? '').toString().trim();
+    final codeLang = (q['codeLanguage'] ?? 'CODE').toString();
+    final options =
+        (q['options'] as List?)
+            ?.map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList() ??
+        const <String>[];
+
+    final isGraded = _checked[index] == true;
+    final isRight = _isCorrect[index] == true;
+    final selectedOpt = _selectedChoice[index];
+
+    Color? borderColor;
+    if (isGraded) {
+      borderColor = isRight ? AppColors.emerald : AppColors.coral;
+    } else if (typeLabel.toLowerCase().contains('code')) {
+      borderColor = AppColors.cyan.withValues(alpha: 0.45);
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AnimatedReveal(
+        index: index.clamp(0, 6),
+        enabled: animate,
+        child: GlassCard(
+          borderColor: borderColor,
+          glowColor: isGraded
+              ? (isRight ? AppColors.emerald : AppColors.coral)
+              : null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.violet.withValues(alpha: 0.22),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '${index + 1} / ${_questions.length}',
+                      style: const TextStyle(
+                        color: AppColors.violetSoft,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Chip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(typeLabel),
+                  ),
+                  const Spacer(),
+                  if (isGraded)
+                    Icon(
+                      isRight
+                          ? Icons.check_circle_rounded
+                          : Icons.cancel_rounded,
+                      color: isRight ? AppColors.emerald : AppColors.coral,
                     ),
                 ],
               ),
+              const SizedBox(height: 8),
+              Text(prompt, style: Theme.of(context).textTheme.titleSmall),
+              if (codeSnippet.isNotEmpty)
+                CodeSnippetBox(code: codeSnippet, language: codeLang),
+              const SizedBox(height: 10),
+              if (options.isNotEmpty) ...[
+                for (int o = 0; o < options.length; o++)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _ChoiceOptionTile(
+                      letter: String.fromCharCode(65 + o),
+                      text: options[o],
+                      selected: selectedOpt == options[o],
+                      graded: isGraded,
+                      isCorrectAnswer:
+                          _normalizeAnswer(options[o]) ==
+                          _normalizeAnswer(answer),
+                      onTap: () {
+                        setState(() {
+                          _selectedChoice[index] = options[o];
+                          if (_instantCheck) {
+                            _checked[index] = true;
+                            _isCorrect[index] = _gradeAnswer(q, options[o]);
+                          }
+                        });
+                      },
+                    ),
+                  ),
+              ] else ...[
+                TextField(
+                  controller: _controllerFor(index),
+                  readOnly: isGraded,
+                  minLines: 1,
+                  maxLines: 3,
+                  decoration: InputDecoration(
+                    labelText: typeLabel.toLowerCase().contains('enum')
+                        ? 'Type comma-separated answers'
+                        : 'Type your answer',
+                    hintText: typeLabel.toLowerCase().contains('blank')
+                        ? 'Fill in the missing word/term...'
+                        : 'Enter your answer...',
+                  ),
+                  onChanged: (_) {
+                    if (!_instantCheck) setState(() {});
+                  },
+                  onSubmitted: (_) {
+                    if (_instantCheck && !isGraded) _checkTypedQuestion(index);
+                  },
+                ),
+                if (!isGraded && _instantCheck) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: () => _checkTypedQuestion(index),
+                        icon: const Icon(Icons.check_rounded, size: 18),
+                        label: const Text('Check Answer'),
+                      ),
+                      TextButton(
+                        onPressed: () => _revealTypedQuestion(index),
+                        child: const Text('Reveal Answer'),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+              if (isGraded) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: (isRight ? AppColors.emerald : AppColors.coral)
+                        .withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: (isRight ? AppColors.emerald : AppColors.coral)
+                          .withValues(alpha: 0.40),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Correct Answer: $answer',
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                          color: isRight ? AppColors.emerald : AppColors.coral,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (explanation.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          explanation,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ChoiceOptionTile extends StatelessWidget {
+  const _ChoiceOptionTile({
+    required this.letter,
+    required this.text,
+    required this.selected,
+    required this.graded,
+    required this.isCorrectAnswer,
+    required this.onTap,
+  });
+
+  final String letter;
+  final String text;
+  final bool selected;
+  final bool graded;
+  final bool isCorrectAnswer;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    Color borderColor = theme.colorScheme.outline;
+    Color fillColor = theme.colorScheme.surfaceContainerHighest.withValues(
+      alpha: 0.35,
+    );
+
+    if (graded) {
+      if (isCorrectAnswer) {
+        borderColor = AppColors.emerald;
+        fillColor = AppColors.emerald.withValues(alpha: 0.16);
+      } else if (selected) {
+        borderColor = AppColors.coral;
+        fillColor = AppColors.coral.withValues(alpha: 0.16);
+      }
+    } else if (selected) {
+      borderColor = AppColors.cyan;
+      fillColor = AppColors.cyan.withValues(alpha: 0.14);
+    }
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: graded ? null : onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        decoration: BoxDecoration(
+          color: fillColor,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: borderColor,
+            width: selected || (graded && isCorrectAnswer) ? 1.5 : 1.0,
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 26,
+              height: 26,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: borderColor.withValues(alpha: 0.22),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                letter,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
+                ),
+              ),
             ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(text)),
           ],
-        ],
+        ),
       ),
     );
   }
