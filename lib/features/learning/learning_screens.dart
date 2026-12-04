@@ -8,7 +8,9 @@ import '../../core/widgets/glass_card.dart';
 import '../../data/repositories/app_repositories.dart';
 import '../../data/storage/app_database.dart';
 import '../../domain/academic/academic_engines.dart';
+import '../../domain/ai/ai_engine.dart';
 import '../../domain/models/app_models.dart';
+import '../../services/ai/ai_providers.dart';
 
 const _uuid = Uuid();
 
@@ -95,10 +97,13 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
   String _language = 'en';
   List<String> _summaryPoints = [];
   List<Map<String, dynamic>> _questions = [];
+  String _groundingLabel = '';
+  bool _generating = false;
+  CancellationToken? _cancelToken;
   int _correctCount = 0;
   int _answeredCount = 0;
 
-  void _generateExtractiveReviewer() {
+  Future<void> _generateExtractiveReviewer() async {
     final text = _sourceCtrl.text.trim();
     if (text.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -106,49 +111,44 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
       );
       return;
     }
-
-    final sentences = text
-        .split(RegExp(r'(?<=[.!?])\s+|\n+'))
-        .map((s) => s.trim())
-        .where((s) => s.length >= 16)
-        .toList();
-
-    final points = sentences.take(6).toList();
-    final generated = <Map<String, dynamic>>[];
-
-    for (int i = 0; i < points.length && generated.length < 5; i++) {
-      final sentence = points[i];
-      final words = sentence
-          .split(RegExp(r'\s+'))
-          .where((w) => w.length >= 5)
-          .map((w) => w.replaceAll(RegExp(r'[^\w]'), ''))
-          .where((w) => w.length >= 5)
-          .toList();
-      final keyword = words.isNotEmpty ? words.first : 'concept';
-      final masked = sentence.replaceFirst(keyword, '_____');
-
-      if (i % 2 == 0) {
-        generated.add({
-          'type': 'True / False',
-          'prompt': 'Source Check: "$sentence"',
-          'answer': 'True',
-          'explanation': 'Directly stated in your source notes.',
-        });
-      } else {
-        generated.add({
-          'type': 'Identification',
-          'prompt': 'Fill in the missing term: "$masked"',
-          'answer': keyword,
-          'explanation': 'Extracted from source sentence ${i + 1}.',
-        });
-      }
-    }
-
+    final token = CancellationToken();
     setState(() {
-      _summaryPoints = points;
-      _questions = generated;
-      _correctCount = 0;
-      _answeredCount = 0;
+      _generating = true;
+      _cancelToken = token;
+    });
+
+    final prefs = ref.read(preferencesProvider);
+    final res = await ref
+        .read(aiRouterProvider)
+        .route(
+          request: AiRequest(
+            requestId: _uuid.v4(),
+            accountId: 'guest',
+            taskKind: AiTaskKind.reviewerSummary,
+            sourceText: text,
+            language: _language,
+            difficulty: _difficulty,
+          ),
+          mode: prefs.aiMode,
+          isOnline: false,
+          cancelToken: token,
+        );
+
+    if (!mounted) return;
+    setState(() {
+      _generating = false;
+      _cancelToken = null;
+      if (res.ok) {
+        _summaryPoints = res.summaryPoints;
+        _questions = res.questions;
+        _groundingLabel = res.groundingLabel;
+        _correctCount = 0;
+        _answeredCount = 0;
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(res.errorMessage ?? 'Generation failed.')),
+        );
+      }
     });
   }
 
@@ -259,10 +259,21 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                   spacing: 8,
                   children: [
                     FilledButton.icon(
-                      onPressed: _generateExtractiveReviewer,
+                      onPressed: _generating
+                          ? null
+                          : _generateExtractiveReviewer,
                       icon: const Icon(Icons.auto_fix_high_rounded),
-                      label: const Text('Generate Reviewer & Quiz'),
+                      label: Text(
+                        _generating
+                            ? 'Generating...'
+                            : 'Generate Reviewer & Quiz',
+                      ),
                     ),
+                    if (_generating)
+                      TextButton(
+                        onPressed: () => _cancelToken?.cancel(),
+                        child: const Text('Cancel'),
+                      ),
                     if (_summaryPoints.isNotEmpty)
                       OutlinedButton.icon(
                         onPressed: _saveReviewer,
@@ -271,6 +282,14 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                       ),
                   ],
                 ),
+                if (_groundingLabel.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      _groundingLabel,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
               ],
             ),
           ),

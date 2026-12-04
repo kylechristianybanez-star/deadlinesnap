@@ -5,11 +5,14 @@ import '../core/theme/app_colors.dart';
 import '../features/academic/academic_extras_screens.dart';
 import '../features/academic/tasks_screen.dart';
 import '../features/calculator/calculator_screens.dart';
+import '../features/documents/documents_screens.dart';
 import '../features/finance/finance_screens.dart';
 import '../features/home/home_dashboard_screen.dart';
 import '../features/learning/learning_screens.dart';
 import '../features/savings/savings_screen.dart';
 import '../features/schedule/schedule_screens.dart';
+import '../features/search/smart_search_screen.dart';
+import '../features/snap/snap_screens.dart';
 import '../features/startup/not_found_screen.dart';
 import '../features/startup/startup_flow.dart';
 import '../features/tabs/tab_hubs.dart';
@@ -121,11 +124,7 @@ GoRouter createAppRouter({String initialLocation = AppRoutes.splash}) {
       ),
       GoRoute(
         path: AppRoutes.search,
-        builder: (_, _) => const _ModulePlaceholderView(
-          title: 'SmartSearch',
-          subtitle:
-              'Unified local indexed search across tasks, notes & finance',
-        ),
+        builder: (_, _) => const SmartSearchScreen(),
       ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) =>
@@ -335,23 +334,38 @@ GoRouter createAppRouter({String initialLocation = AppRoutes.splash}) {
                   ],
                 ),
                 routes: [
-                  for (final sub in [
-                    ('announcement', 'Announcement Scanner & OCR'),
-                    ('merge', 'SnapMerge'),
-                    ('update', 'SmartUpdate'),
-                    ('voice', 'SmartVoice & VoiceFinance'),
-                    ('ask', 'AskSnap Local Assistant'),
-                    ('receipt', 'Receipt & Payment Screenshot Scanner'),
-                    ('documents', 'SnapPDF, Merge, Split & Compress'),
-                    ('privacy', 'SmartPrivacy Redaction'),
-                  ])
-                    GoRoute(
-                      path: sub.$1,
-                      builder: (_, _) => _ModulePlaceholderView(
-                        title: sub.$2,
-                        subtitle: 'Module route /snap/${sub.$1}',
-                      ),
-                    ),
+                  GoRoute(
+                    path: 'announcement',
+                    builder: (_, _) => const AnnouncementScannerScreen(),
+                  ),
+                  GoRoute(
+                    path: 'merge',
+                    builder: (_, _) => const SnapMergeScreen(),
+                  ),
+                  GoRoute(
+                    path: 'update',
+                    builder: (_, _) => const SmartUpdateScreen(),
+                  ),
+                  GoRoute(
+                    path: 'voice',
+                    builder: (_, _) => const SmartVoiceScreen(),
+                  ),
+                  GoRoute(
+                    path: 'ask',
+                    builder: (_, _) => const AskSnapScreen(),
+                  ),
+                  GoRoute(
+                    path: 'receipt',
+                    builder: (_, _) => const ReceiptScannerScreen(),
+                  ),
+                  GoRoute(
+                    path: 'documents',
+                    builder: (_, _) => const DocumentsSuiteScreen(),
+                  ),
+                  GoRoute(
+                    path: 'privacy',
+                    builder: (_, _) => const SmartPrivacyScreen(),
+                  ),
                 ],
               ),
             ],
