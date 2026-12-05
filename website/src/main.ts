@@ -86,6 +86,7 @@ async function init(): Promise<void> {
       <div class="nav-inner">
         <span class="brand">DeadlineSnap</span>
         <nav class="nav-links" aria-label="Primary">
+          <a href="#promo-video">Watch Promo</a>
           <a href="#downloads">Downloads</a>
           <a href="#features">152 Features</a>
           <a href="#ios-guide">iPhone / iPad PWA</a>
@@ -113,9 +114,72 @@ async function init(): Promise<void> {
           <div class="cta-row">
             <a class="btn btn-primary" href="${escapeHtml(meta.webAppPath)}">Launch Web App</a>
             <a class="btn btn-secondary" href="#downloads">Android APK & Install Guides</a>
+            <a class="btn btn-secondary" href="#promo-video">Watch 9:16 TagLish Promo</a>
             <button id="pwa-install-btn" class="btn" type="button" ${deferredPrompt ? "" : "disabled"}>
               ${deferredPrompt ? "Install Desktop / Chrome PWA" : "PWA Install (Use Browser Menu if Prompt Hidden)"}
             </button>
+          </div>
+        </div>
+      </section>
+
+      <section id="promo-video" class="promo-section">
+        <div class="card promo-card">
+          <div class="promo-grid">
+            <div class="phone-video-shell">
+              <video
+                id="promo-video-el"
+                controls
+                playsinline
+                preload="metadata"
+                poster="/promo/deadlinesnap-promo-poster.jpg"
+              >
+                <source src="/promo/deadlinesnap-promo-9x16.mp4" type="video/mp4" />
+                <track
+                  kind="captions"
+                  src="/promo/deadlinesnap-promo-taglish.vtt"
+                  srclang="tl"
+                  label="TagLish"
+                  default
+                />
+              </video>
+              <button
+                id="promo-play-overlay"
+                class="promo-play-overlay"
+                type="button"
+                aria-label="Play DeadlineSnap promo video with sound"
+              >
+                <span class="promo-play-circle">&#9654;</span>
+                <span class="promo-play-label">Play with Sound</span>
+              </button>
+            </div>
+
+            <div class="promo-copy">
+              <div class="badges">
+                <span class="badge">50s · 9:16 Vertical</span>
+                <span class="badge">TagLish Voiceover + Music</span>
+                <span class="badge">Synced Captions</span>
+              </div>
+              <h2>See the Complete Student Flow in 50 Seconds</h2>
+              <p class="muted">
+                Panoorin kung paano gumagana ang buong DeadlineSnap workflow — mula sa pag-snap ng class deadlines hanggang sa PDF-to-Quiz, pesos tracking, at offline QR groups.
+              </p>
+              <ol class="promo-steps muted">
+                <li><strong>Smart Dashboard &amp; Radar:</strong> Instant overview ng due dates at SmartCalendar blocks.</li>
+                <li><strong>PDF / File to Quiz Maker:</strong> Upload PDF, DOCX, o notes for Multiple Choice, Identification, Fill in the Blank, &amp; Code Quiz.</li>
+                <li><strong>MemoryBoost &amp; GradeTrack:</strong> SM-2 flashcards plus live weighted grade target simulator.</li>
+                <li><strong>Baon Tracker &amp; Calculator:</strong> Exact centavo expense/income logs, receipt scan, &amp; scientific calculator.</li>
+                <li><strong>FocusSpace, PDF &amp; Groups:</strong> Study timer, offline PDF merge/redaction, at PeerSync QR sync.</li>
+              </ol>
+              <div class="cta-row">
+                <button id="promo-watch-btn" class="btn btn-primary" type="button">
+                  &#9654; Watch with Sound
+                </button>
+                <a class="btn btn-secondary" href="/promo/deadlinesnap-promo-9x16.mp4" download="deadlinesnap-promo-9x16.mp4">
+                  Download 9:16 Reel (.mp4)
+                </a>
+                <a class="btn" href="${escapeHtml(meta.webAppPath)}">Launch Web App</a>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -245,6 +309,26 @@ async function init(): Promise<void> {
     await deferredPrompt.prompt();
     await deferredPrompt.userChoice;
     deferredPrompt = null;
+  });
+
+  const promoVideo = document.getElementById("promo-video-el") as HTMLVideoElement | null;
+  const promoOverlay = document.getElementById("promo-play-overlay") as HTMLButtonElement | null;
+  const promoWatchBtn = document.getElementById("promo-watch-btn") as HTMLButtonElement | null;
+
+  const startPromoWithSound = (): void => {
+    if (!promoVideo) return;
+    promoVideo.muted = false;
+    promoVideo.scrollIntoView({ behavior: "smooth", block: "center" });
+    void promoVideo.play();
+  };
+
+  promoOverlay?.addEventListener("click", startPromoWithSound);
+  promoWatchBtn?.addEventListener("click", startPromoWithSound);
+  promoVideo?.addEventListener("play", () => {
+    promoOverlay?.classList.add("is-hidden");
+  });
+  promoVideo?.addEventListener("ended", () => {
+    promoOverlay?.classList.remove("is-hidden");
   });
 
   const searchInput = document.getElementById("feature-search") as HTMLInputElement;
