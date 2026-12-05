@@ -1,5 +1,7 @@
 import 'package:fl_chart/fl_chart.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
@@ -32,11 +34,58 @@ class DeadlineRadarScreen extends ConsumerWidget {
       if (diff >= 0 && diff < 7) counts[diff]++;
     }
 
+    final total7d = counts.fold<int>(0, (s, c) => s + c);
+    final peakCount = counts.reduce((a, b) => a > b ? a : b);
+
     return Scaffold(
       appBar: AppBar(title: const Text('Deadline Radar (7 Days)')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          FuturisticHeroBanner(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '7-DAY WORKLOAD FORECAST',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: AppColors.cyan,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '$total7d Deadline(s) Next 7 Days',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Due (7d)',
+                        value: '$total7d',
+                        icon: Icons.radar_rounded,
+                        accent: AppColors.cyan,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Peak Day',
+                        value: '$peakCount',
+                        icon: Icons.local_fire_department_rounded,
+                        accent: peakCount >= 3
+                            ? AppColors.coral
+                            : AppColors.emerald,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
           GlassCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -156,7 +205,42 @@ class _AnnouncementVaultScreenState
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: FuturisticHeroBanner(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.campaign_rounded,
+                    color: AppColors.cyan,
+                    size: 28,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'ANNOUNCEMENT VAULT',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: AppColors.cyan,
+                                letterSpacing: 1.1,
+                              ),
+                        ),
+                        Text(
+                          '${items.length} Saved Notice(s)',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: TextField(
               decoration: const InputDecoration(
                 prefixIcon: Icon(Icons.search_rounded),
@@ -190,6 +274,35 @@ class _AnnouncementVaultScreenState
                                     style: Theme.of(context)
                                         .textTheme
                                         .titleMedium,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Copy announcement',
+                                  icon: const Icon(Icons.copy_rounded, size: 18),
+                                  onPressed: () {
+                                    Clipboard.setData(
+                                      ClipboardData(text: a.rawText),
+                                    );
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('Copied notice text.'),
+                                      ),
+                                    );
+                                  },
+                                ),
+                                IconButton(
+                                  tooltip: 'Send to Reviewer Maker',
+                                  icon: const Icon(
+                                    Icons.auto_fix_high_rounded,
+                                    size: 18,
+                                    color: AppColors.cyan,
+                                  ),
+                                  onPressed: () => context.push(
+                                    '/academic/reviewer',
+                                    extra: {
+                                      'title': a.title,
+                                      'sourceText': a.rawText,
+                                    },
                                   ),
                                 ),
                                 IconButton(
@@ -593,39 +706,71 @@ class _QuickNotesScreenState extends ConsumerState<QuickNotesScreen> {
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Quick Note (Autosaves)',
-                    style: Theme.of(ctx).textTheme.titleLarge,
-                  ),
+            FuturisticDialogHeader(
+              icon: Icons.sticky_note_2_rounded,
+              title: existing == null ? 'New Quick Note' : 'Edit Quick Note',
+              subtitle: 'Autosaves while typing · Offline storage',
+              accent: AppColors.emerald,
+            ),
+            const SizedBox(height: 10),
+            FuturisticFormSection(
+              label: 'Note Title',
+              accent: AppColors.cyan,
+              child: TextField(
+                controller: titleCtrl,
+                decoration: const InputDecoration(
+                  hintText: 'Lecture or reminder title',
+                  prefixIcon: Icon(Icons.title_rounded),
                 ),
-                FilledButton(
+                onChanged: (_) => autosave(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            FuturisticFormSection(
+              label: 'Notes',
+              accent: AppColors.emerald,
+              child: TextField(
+                controller: bodyCtrl,
+                maxLines: 6,
+                decoration: const InputDecoration(
+                  hintText: 'Lecture notes, reminders, or reviewer snippets...',
+                ),
+                onChanged: (_) => autosave(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (bodyCtrl.text.trim().isNotEmpty)
+                  TextButton.icon(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      context.push(
+                        '/academic/reviewer',
+                        extra: {
+                          'title': titleCtrl.text.trim().isEmpty
+                              ? 'Study Note'
+                              : titleCtrl.text.trim(),
+                          'sourceText': bodyCtrl.text,
+                        },
+                      );
+                    },
+                    icon: const Icon(Icons.auto_fix_high_rounded),
+                    label: const Text('Make Reviewer'),
+                  ),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  icon: const Icon(Icons.check_rounded),
                   onPressed: () async {
                     await autosave();
                     if (ctx.mounted) Navigator.of(ctx).pop();
                   },
-                  child: const Text('Done'),
+                  label: const Text('Done'),
                 ),
               ],
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: titleCtrl,
-              decoration: const InputDecoration(labelText: 'Title'),
-              onChanged: (_) => autosave(),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: bodyCtrl,
-              maxLines: 6,
-              decoration: const InputDecoration(
-                labelText: 'Notes',
-                hintText: 'Lecture notes, reminders, or reviewer snippets...',
-              ),
-              onChanged: (_) => autosave(),
             ),
           ],
         ),
@@ -652,7 +797,42 @@ class _QuickNotesScreenState extends ConsumerState<QuickNotesScreen> {
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: FuturisticHeroBanner(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.sticky_note_2_rounded,
+                    color: AppColors.emerald,
+                    size: 28,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'QUICK NOTES VAULT',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: AppColors.emerald,
+                                letterSpacing: 1.1,
+                              ),
+                        ),
+                        Text(
+                          '${notes.length} Saved Note(s)',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: TextField(
               decoration: const InputDecoration(
                 prefixIcon: Icon(Icons.search_rounded),
@@ -665,7 +845,7 @@ class _QuickNotesScreenState extends ConsumerState<QuickNotesScreen> {
             child: notes.isEmpty
                 ? const Center(child: Text('No notes yet.'))
                 : ListView.separated(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
                     itemCount: notes.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 10),
                     itemBuilder: (context, i) {
@@ -674,18 +854,56 @@ class _QuickNotesScreenState extends ConsumerState<QuickNotesScreen> {
                         onTap: () => _openNote(n),
                         child: ListTile(
                           contentPadding: EdgeInsets.zero,
+                          leading: const Icon(
+                            Icons.note_rounded,
+                            color: AppColors.emerald,
+                          ),
                           title: Text(n.title),
                           subtitle: Text(
                             n.content,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          trailing: IconButton(
-                            tooltip: 'Delete note',
-                            icon: const Icon(Icons.delete_outline_rounded),
-                            onPressed: () => ref
-                                .read(quickNotesProvider.notifier)
-                                .remove(n.id),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: 'Copy note',
+                                icon: const Icon(Icons.copy_rounded, size: 18),
+                                onPressed: () {
+                                  Clipboard.setData(
+                                    ClipboardData(text: n.content),
+                                  );
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Note copied.'),
+                                    ),
+                                  );
+                                },
+                              ),
+                              IconButton(
+                                tooltip: 'Send to Reviewer Maker',
+                                icon: const Icon(
+                                  Icons.auto_fix_high_rounded,
+                                  size: 18,
+                                  color: AppColors.cyan,
+                                ),
+                                onPressed: () => context.push(
+                                  '/academic/reviewer',
+                                  extra: {
+                                    'title': n.title,
+                                    'sourceText': n.content,
+                                  },
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Delete note',
+                                icon: const Icon(Icons.delete_outline_rounded),
+                                onPressed: () => ref
+                                    .read(quickNotesProvider.notifier)
+                                    .remove(n.id),
+                              ),
+                            ],
                           ),
                         ),
                       );

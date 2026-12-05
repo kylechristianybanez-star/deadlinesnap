@@ -1,6 +1,6 @@
-import 'dart:typed_data';
-
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -313,15 +313,36 @@ class SnapMergeScreen extends StatefulWidget {
 }
 
 class _SnapMergeScreenState extends State<SnapMergeScreen> {
-  final _aCtrl = TextEditingController();
-  final _bCtrl = TextEditingController();
+  final List<TextEditingController> _ctrls = [
+    TextEditingController(),
+    TextEditingController(),
+  ];
   String _merged = '';
 
   @override
   void dispose() {
-    _aCtrl.dispose();
-    _bCtrl.dispose();
+    for (final c in _ctrls) {
+      c.dispose();
+    }
     super.dispose();
+  }
+
+  void _addCapture() {
+    setState(() => _ctrls.add(TextEditingController()));
+  }
+
+  void _removeCapture(int index) {
+    if (_ctrls.length <= 2) return;
+    final c = _ctrls.removeAt(index);
+    c.dispose();
+    setState(() {});
+  }
+
+  void _clearAll() {
+    for (final c in _ctrls) {
+      c.clear();
+    }
+    setState(() => _merged = '');
   }
 
   @override
@@ -331,34 +352,148 @@ class _SnapMergeScreenState extends State<SnapMergeScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          TextField(
-            controller: _aCtrl,
-            maxLines: 4,
-            decoration: const InputDecoration(
-              labelText: 'Capture / Screenshot 1',
+          FuturisticHeroBanner(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'MULTI-CAPTURE DEDUPLICATOR',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: AppColors.cyan,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Merge Overlapping Slides & Screenshots',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${_ctrls.length} capture slots active. Overlapping lines are merged in exact reading order.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _bCtrl,
-            maxLines: 4,
-            decoration: const InputDecoration(
-              labelText: 'Capture / Screenshot 2',
+          const SizedBox(height: 12),
+          for (int i = 0; i < _ctrls.length; i++) ...[
+            GlassCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.layers_rounded,
+                        size: 18,
+                        color: AppColors.cyan,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Capture / Screenshot ${i + 1}',
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                      ),
+                      if (_ctrls.length > 2)
+                        IconButton(
+                          tooltip: 'Remove capture slot',
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                          onPressed: () => _removeCapture(i),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _ctrls[i],
+                    maxLines: 4,
+                    decoration: InputDecoration(
+                      hintText: 'Paste screenshot or slide text ${i + 1}...',
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 10),
-          FilledButton(
-            onPressed: () => setState(() {
-              _merged = LanguageIntelligence.mergeCaptures([
-                _aCtrl.text,
-                _bCtrl.text,
-              ]);
-            }),
-            child: const Text('Merge & Deduplicate Preserving Order'),
+            const SizedBox(height: 10),
+          ],
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.icon(
+                onPressed: () => setState(() {
+                  _merged = LanguageIntelligence.mergeCaptures(
+                    _ctrls.map((c) => c.text).toList(),
+                  );
+                }),
+                icon: const Icon(Icons.merge_rounded),
+                label: const Text('Merge & Deduplicate Preserving Order'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _addCapture,
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('Add Capture'),
+              ),
+              TextButton.icon(
+                onPressed: _clearAll,
+                icon: const Icon(Icons.clear_all_rounded),
+                label: const Text('Clear'),
+              ),
+            ],
           ),
           if (_merged.isNotEmpty) ...[
             const SizedBox(height: 12),
-            GlassCard(child: SelectableText(_merged)),
+            GlassCard(
+              borderColor: AppColors.emerald,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.check_circle_outline_rounded,
+                        color: AppColors.emerald,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Merged Result',
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Copy merged text',
+                        icon: const Icon(Icons.copy_rounded, size: 18),
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: _merged));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Copied merged text.'),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  SelectableText(_merged),
+                  const SizedBox(height: 10),
+                  FilledButton.tonalIcon(
+                    onPressed: () => context.push(
+                      '/academic/reviewer',
+                      extra: {
+                        'title': 'Merged Captures',
+                        'sourceText': _merged,
+                      },
+                    ),
+                    icon: const Icon(Icons.auto_fix_high_rounded),
+                    label: const Text('Send to Reviewer Maker'),
+                  ),
+                ],
+              ),
+            ),
           ],
         ],
       ),
@@ -659,11 +794,37 @@ class _AskSnapScreenState extends ConsumerState<AskSnapScreen> {
   final _speech = SpeechAdapter();
   String _answer = '';
 
+  static const _quickPrompts = [
+    'What are my upcoming deadlines?',
+    'What exams do I have this week?',
+    'How much have I spent this month?',
+    'What tasks are overdue?',
+  ];
+
   @override
   void dispose() {
     _speech.stopSpeaking();
     _queryCtrl.dispose();
     super.dispose();
+  }
+
+  void _runQuery(
+    List<TaskModel> tasks,
+    List<ScheduleEntryModel> schedules,
+    List<LedgerTransactionModel> txs, [
+    String? overridePrompt,
+  ]) {
+    if (overridePrompt != null) {
+      _queryCtrl.text = overridePrompt;
+    }
+    setState(() {
+      _answer = LanguageIntelligence.answerLocalQuery(
+        query: _queryCtrl.text,
+        tasks: tasks,
+        schedules: schedules,
+        transactions: txs,
+      );
+    });
   }
 
   @override
@@ -677,29 +838,88 @@ class _AskSnapScreenState extends ConsumerState<AskSnapScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          FuturisticHeroBanner(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'LOCAL GROUNDED ENGINE',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: AppColors.cyan,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Ask About Your Own Data Instantly',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Tasks',
+                        value: '${tasks.length}',
+                        icon: Icons.task_alt_rounded,
+                        accent: AppColors.cyan,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Schedules',
+                        value: '${schedules.length}',
+                        icon: Icons.calendar_month_rounded,
+                        accent: AppColors.violet,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Ledger',
+                        value: '${txs.length}',
+                        icon: Icons.account_balance_wallet_rounded,
+                        accent: AppColors.emerald,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
           TextField(
             controller: _queryCtrl,
             decoration: const InputDecoration(
               labelText: 'Ask about your tasks, schedule, or expenses',
               hintText: 'e.g., "What are my upcoming deadlines?"',
+              prefixIcon: Icon(Icons.search_rounded),
             ),
+            onSubmitted: (_) => _runQuery(tasks, schedules, txs),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final p in _quickPrompts)
+                ActionChip(
+                  avatar: const Icon(Icons.bolt_rounded, size: 16),
+                  label: Text(p),
+                  onPressed: () => _runQuery(tasks, schedules, txs, p),
+                ),
+            ],
           ),
           const SizedBox(height: 10),
           Wrap(
             spacing: 8,
+            runSpacing: 8,
             children: [
-              FilledButton(
-                onPressed: () {
-                  setState(() {
-                    _answer = LanguageIntelligence.answerLocalQuery(
-                      query: _queryCtrl.text,
-                      tasks: tasks,
-                      schedules: schedules,
-                      transactions: txs,
-                    );
-                  });
-                },
-                child: const Text('Ask Local Data'),
+              FilledButton.icon(
+                onPressed: () => _runQuery(tasks, schedules, txs),
+                icon: const Icon(Icons.auto_awesome_rounded),
+                label: const Text('Ask Local Data'),
               ),
               if (_answer.isNotEmpty) ...[
                 OutlinedButton.icon(
@@ -712,12 +932,33 @@ class _AskSnapScreenState extends ConsumerState<AskSnapScreen> {
                   icon: const Icon(Icons.stop_circle_outlined),
                   label: const Text('Stop Voice'),
                 ),
+                IconButton(
+                  tooltip: 'Copy answer',
+                  icon: const Icon(Icons.copy_rounded),
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: _answer));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Answer copied.')),
+                    );
+                  },
+                ),
+                IconButton(
+                  tooltip: 'Clear answer',
+                  icon: const Icon(Icons.clear_rounded),
+                  onPressed: () {
+                    _speech.stopSpeaking();
+                    setState(() => _answer = '');
+                  },
+                ),
               ],
             ],
           ),
           if (_answer.isNotEmpty) ...[
             const SizedBox(height: 12),
-            GlassCard(child: SelectableText(_answer)),
+            GlassCard(
+              borderColor: AppColors.cyan,
+              child: SelectableText(_answer),
+            ),
           ],
         ],
       ),
@@ -738,6 +979,7 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
   final _ocr = createPlatformOcrAdapter();
   final _picker = ImagePicker();
   final _rawCtrl = TextEditingController();
+  Uint8List? _imageBytes;
   String _status =
       'Import a receipt or GCash/Maya screenshot. Parsed locally as an editable draft only — DeadlineSnap never accesses accounts or verifies payments.';
 
@@ -749,6 +991,7 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
       final res = await _ocr.extractTextFromBytes(bytes, filePath: f.path);
       if (!mounted) return;
       setState(() {
+        _imageBytes = bytes;
         if (res.ok) {
           _rawCtrl.text = res.text;
           _status = 'Extracted via ${res.engineName}. Confirm amounts below.';
@@ -759,6 +1002,26 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
     } catch (e) {
       if (mounted) setState(() => _status = 'Picker unavailable: $e');
     }
+  }
+
+  Future<void> _rotateImage() async {
+    final src = _imageBytes;
+    if (src == null) return;
+    final decoded = img.decodeImage(src);
+    if (decoded == null) return;
+    final rotated = img.copyRotate(decoded, angle: 90);
+    final nextBytes = Uint8List.fromList(img.encodePng(rotated));
+    final res = await _ocr.extractTextFromBytes(nextBytes);
+    if (!mounted) return;
+    setState(() {
+      _imageBytes = nextBytes;
+      if (res.ok && res.text.trim().isNotEmpty) {
+        _rawCtrl.text = res.text;
+        _status = 'Rotated 90° and re-scanned via ${res.engineName}.';
+      } else {
+        _status = 'Rotated 90°. Edit draft text if needed.';
+      }
+    });
   }
 
   @override
@@ -779,14 +1042,37 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          FuturisticHeroBanner(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'RECEIPT & TRANSFER PARSER',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: AppColors.cyan,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  totalCentavos != null
+                      ? 'Detected: ${AppStrings.formatPhpFromCentavos(totalCentavos)}'
+                      : 'Scan Paper Receipt or E-Wallet Draft',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 4),
+                Text(_status, style: Theme.of(context).textTheme.bodySmall),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
           GlassCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(_status, style: Theme.of(context).textTheme.bodySmall),
-                const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
+                  runSpacing: 8,
                   children: [
                     FilledButton.icon(
                       onPressed: () => _scan(ImageSource.camera),
@@ -798,8 +1084,35 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
                       icon: const Icon(Icons.image_rounded),
                       label: const Text('Import Screenshot'),
                     ),
+                    if (_imageBytes != null)
+                      OutlinedButton.icon(
+                        onPressed: _rotateImage,
+                        icon: const Icon(Icons.rotate_right_rounded),
+                        label: const Text('Rotate 90°'),
+                      ),
+                    if (_imageBytes != null || _rawCtrl.text.isNotEmpty)
+                      TextButton.icon(
+                        onPressed: () => setState(() {
+                          _imageBytes = null;
+                          _rawCtrl.clear();
+                        }),
+                        icon: const Icon(Icons.clear_rounded),
+                        label: const Text('Clear'),
+                      ),
                   ],
                 ),
+                if (_imageBytes != null) ...[
+                  const SizedBox(height: 12),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.memory(
+                      _imageBytes!,
+                      height: 180,
+                      width: double.infinity,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 10),
                 TextField(
                   controller: _rawCtrl,
@@ -811,19 +1124,41 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
                   onChanged: (_) => setState(() {}),
                 ),
                 const SizedBox(height: 12),
-                FilledButton.tonal(
-                  onPressed: () => showConfirmedTransactionDialog(
-                    context: context,
-                    ref: ref,
-                    initialTitle: parsed.suggestedTitle,
-                    initialCentavos: totalCentavos,
-                    initialNotes: 'Receipt Draft (Unverified Screenshot)',
-                  ),
-                  child: Text(
-                    totalCentavos != null
-                        ? 'Confirm Expense (${AppStrings.formatPhpFromCentavos(totalCentavos)})'
-                        : 'Confirm Expense Manually',
-                  ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.tonalIcon(
+                      onPressed: () => showConfirmedTransactionDialog(
+                        context: context,
+                        ref: ref,
+                        initialType: TransactionType.expense,
+                        initialTitle: parsed.suggestedTitle,
+                        initialCentavos: totalCentavos,
+                        initialNotes: 'Receipt Draft (Unverified Screenshot)',
+                      ),
+                      icon: const Icon(Icons.north_east_rounded),
+                      label: Text(
+                        totalCentavos != null
+                            ? 'Confirm Expense (${AppStrings.formatPhpFromCentavos(totalCentavos)})'
+                            : 'Confirm Expense',
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => showConfirmedTransactionDialog(
+                        context: context,
+                        ref: ref,
+                        initialType: TransactionType.income,
+                        initialTitle: parsed.suggestedTitle,
+                        initialCentavos: totalCentavos,
+                        initialCategory: 'Allowance',
+                        initialNotes:
+                            'Receipt / Transfer Draft (Unverified Screenshot)',
+                      ),
+                      icon: const Icon(Icons.south_west_rounded),
+                      label: const Text('Confirm as Income'),
+                    ),
+                  ],
                 ),
               ],
             ),

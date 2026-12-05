@@ -1,5 +1,6 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
@@ -25,20 +26,30 @@ Future<bool> showConfirmedTransactionDialog({
   String? initialTitle,
   String? initialCategory,
   String? initialNotes,
+  LedgerTransactionModel? existing,
 }) async {
-  final titleCtrl = TextEditingController(text: initialTitle ?? '');
-  final amountCtrl = TextEditingController(
-    text: initialCentavos != null
-        ? (initialCentavos / 100).toStringAsFixed(2)
-        : '',
+  final effType = existing?.type ?? initialType;
+  final effCentavos = existing?.amountCentavos ?? initialCentavos;
+  final titleCtrl = TextEditingController(
+    text: existing?.title ?? initialTitle ?? '',
   );
-  final notesCtrl = TextEditingController(text: initialNotes ?? '');
-  TransactionType type = initialType;
+  final amountCtrl = TextEditingController(
+    text: effCentavos != null ? (effCentavos / 100).toStringAsFixed(2) : '',
+  );
+  final notesCtrl = TextEditingController(
+    text: existing?.notes ?? initialNotes ?? '',
+  );
+  TransactionType type =
+      (effType == TransactionType.savingsTransferIn ||
+          effType == TransactionType.savingsTransferOut)
+      ? TransactionType.expense
+      : effType;
   String category =
+      existing?.category ??
       initialCategory ??
-      (initialType == TransactionType.income ? 'Allowance' : 'Food');
-  String method = 'Cash';
-  DateTime occurredAt = DateTime.now();
+      (effType == TransactionType.income ? 'Allowance' : 'Food');
+  String method = existing?.paymentMethod ?? 'Cash';
+  DateTime occurredAt = existing?.occurredAt ?? DateTime.now();
 
   final categories = [
     'Food',
@@ -60,10 +71,14 @@ Future<bool> showConfirmedTransactionDialog({
         final accent = isIncome ? AppColors.emerald : AppColors.coral;
         return AlertDialog(
           title: FuturisticDialogHeader(
-            icon: isIncome
-                ? Icons.arrow_downward_rounded
-                : Icons.receipt_long_rounded,
-            title: isIncome ? 'Record Income / Allowance' : 'Record Expense',
+            icon: existing != null
+                ? Icons.edit_rounded
+                : (isIncome
+                      ? Icons.arrow_downward_rounded
+                      : Icons.receipt_long_rounded),
+            title: existing != null
+                ? 'Edit Transaction'
+                : (isIncome ? 'Record Income / Allowance' : 'Record Expense'),
             subtitle: 'Exact centavo personal ledger entry',
             accent: accent,
           ),
@@ -195,7 +210,7 @@ Future<bool> showConfirmedTransactionDialog({
   final parsed = Money.tryParse(amountCtrl.text)!;
   final now = DateTime.now().toUtc();
   final candidate = LedgerTransactionModel(
-    id: _uuid.v4(),
+    id: existing?.id ?? _uuid.v4(),
     title: titleCtrl.text.trim(),
     type: type,
     amountCentavos: parsed.centavos,
@@ -203,15 +218,19 @@ Future<bool> showConfirmedTransactionDialog({
     paymentMethod: method,
     occurredAt: occurredAt,
     notes: notesCtrl.text.trim(),
+    receiptPath: existing?.receiptPath,
     isEssential: LedgerAnalyticsEngine.essentialCategories.contains(category),
-    createdAt: now,
+    createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   );
 
   // #54 Duplicate Expense Detector
   final dupes = LedgerAnalyticsEngine.findLikelyDuplicates(
     candidate: candidate,
-    existing: ref.read(transactionsProvider),
+    existing: ref
+        .read(transactionsProvider)
+        .where((tx) => tx.id != existing?.id)
+        .toList(),
   );
   if (dupes.isNotEmpty && context.mounted) {
     final proceed = await showDialog<bool>(
@@ -682,6 +701,15 @@ class _FinanceReportsScreenState extends ConsumerState<FinanceReportsScreen> {
                     color: accent,
                     fontWeight: FontWeight.w700,
                   ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Edit record',
+                icon: const Icon(Icons.edit_rounded),
+                onPressed: () => showConfirmedTransactionDialog(
+                  context: context,
+                  ref: ref,
+                  existing: t,
                 ),
               ),
               IconButton(
@@ -1260,30 +1288,124 @@ class ReceiptVaultScreen extends ConsumerWidget {
         .watch(transactionsProvider)
         .where((t) => t.receiptPath != null || t.notes.contains('Receipt'))
         .toList();
+    final totalCentavos = receipts.fold<int>(
+      0,
+      (s, r) => s + r.amountCentavos,
+    );
+
     return Scaffold(
       appBar: AppBar(title: const Text('Receipt Vault')),
-      body: receipts.isEmpty
-          ? const Center(
-              child: Text('Private receipts from Receipt Scanner appear here.'),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => context.push('/snap/receipt'),
+        icon: const Icon(Icons.document_scanner_rounded),
+        label: const Text('Scan Receipt'),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+        children: [
+          FuturisticHeroBanner(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'PRIVATE RECEIPT ARCHIVE',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: AppColors.cyan,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${receipts.length} Scanned Receipt(s)',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Receipts',
+                        value: '${receipts.length}',
+                        icon: Icons.receipt_long_rounded,
+                        accent: AppColors.cyan,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Total Value',
+                        value: Money(totalCentavos).format(),
+                        icon: Icons.payments_rounded,
+                        accent: AppColors.emerald,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (receipts.isEmpty)
+            GlassCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Private receipts saved from Receipt Scanner appear here.',
+                  ),
+                  const SizedBox(height: 10),
+                  FilledButton.icon(
+                    onPressed: () => context.push('/snap/receipt'),
+                    icon: const Icon(Icons.document_scanner_rounded),
+                    label: const Text('Open Receipt Scanner'),
+                  ),
+                ],
+              ),
             )
-          : ListView.separated(
-              padding: const EdgeInsets.all(16),
-              itemCount: receipts.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (_, i) {
-                final r = receipts[i];
-                return GlassCard(
+          else
+            for (final r in receipts)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: GlassCard(
                   child: ListTile(
                     contentPadding: EdgeInsets.zero,
+                    leading: const Icon(
+                      Icons.receipt_rounded,
+                      color: AppColors.cyan,
+                    ),
                     title: Text(r.title),
                     subtitle: Text(
                       '${AppStrings.formatDate(r.occurredAt)} · ${r.notes}',
                     ),
-                    trailing: Text(r.money.format()),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          r.money.format(),
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        IconButton(
+                          tooltip: 'Edit receipt record',
+                          icon: const Icon(Icons.edit_rounded),
+                          onPressed: () => showConfirmedTransactionDialog(
+                            context: context,
+                            ref: ref,
+                            existing: r,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Delete receipt record',
+                          icon: const Icon(Icons.delete_outline_rounded),
+                          onPressed: () =>
+                              ref.read(transactionsProvider.notifier).remove(r.id),
+                        ),
+                      ],
+                    ),
                   ),
-                );
-              },
-            ),
+                ),
+              ),
+        ],
+      ),
     );
   }
 }
@@ -1295,6 +1417,8 @@ class NoSpendCalendarScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final txs = ref.watch(transactionsProvider);
     final now = DateTime.now();
+    final daysInMonth = DateTime(now.year, now.month + 1, 0).day;
+    final leadingBlanks = DateTime(now.year, now.month, 1).weekday - 1;
     final discretionaryDays = <int>{};
     for (final t in txs) {
       if (t.type == TransactionType.expense &&
@@ -1304,30 +1428,142 @@ class NoSpendCalendarScreen extends ConsumerWidget {
         discretionaryDays.add(t.occurredAt.day);
       }
     }
+    final cleanDays = List.generate(
+      now.day,
+      (i) => i + 1,
+    ).where((d) => !discretionaryDays.contains(d)).length;
+    var streak = 0;
+    for (int d = now.day; d >= 1; d--) {
+      if (discretionaryDays.contains(d)) break;
+      streak++;
+    }
+    const weekdays = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
     return Scaffold(
       appBar: AppBar(title: const Text('No-Spend Discretionary Calendar')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          FuturisticHeroBanner(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'DISCRETIONARY STREAK ENGINE',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: AppColors.emerald,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '$streak-Day No-Spend Streak',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Clean Days',
+                        value: '$cleanDays / ${now.day}',
+                        icon: Icons.verified_rounded,
+                        accent: AppColors.emerald,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Impulse Days',
+                        value: '${discretionaryDays.length}',
+                        icon: Icons.local_mall_rounded,
+                        accent: AppColors.amber,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
           const GlassCard(
             child: Text(
               'Optional discretionary tracker. Essential needs (Food, Transport, School, Health) never break a no-spend day.',
             ),
           ),
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (int day = 1; day <= now.day; day++)
-                Chip(
-                  backgroundColor: discretionaryDays.contains(day)
-                      ? AppColors.amber.withValues(alpha: 0.25)
-                      : AppColors.emerald.withValues(alpha: 0.22),
-                  label: Text('Day $day'),
+          GlassCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    for (final w in weekdays)
+                      Expanded(
+                        child: Center(
+                          child: Text(
+                            w,
+                            style: Theme.of(context).textTheme.labelSmall,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
-            ],
+                const SizedBox(height: 8),
+                GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: leadingBlanks + daysInMonth,
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 7,
+                    mainAxisSpacing: 6,
+                    crossAxisSpacing: 6,
+                  ),
+                  itemBuilder: (context, index) {
+                    if (index < leadingBlanks) {
+                      return const SizedBox.shrink();
+                    }
+                    final day = index - leadingBlanks + 1;
+                    final isFuture = day > now.day;
+                    final isToday = day == now.day;
+                    final isSpend = discretionaryDays.contains(day);
+                    final bg = isFuture
+                        ? AppColors.midnight.withValues(alpha: 0.35)
+                        : (isSpend
+                              ? AppColors.amber.withValues(alpha: 0.25)
+                              : AppColors.emerald.withValues(alpha: 0.24));
+                    return Container(
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: bg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: isToday
+                              ? AppColors.cyan
+                              : (isFuture
+                                    ? AppColors.slateMuted.withValues(
+                                        alpha: 0.28,
+                                      )
+                                    : (isSpend
+                                          ? AppColors.amber
+                                          : AppColors.emerald)),
+                          width: isToday ? 1.8 : 1,
+                        ),
+                      ),
+                      child: Text(
+                        '$day',
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: isFuture ? AppColors.slateMuted : null,
+                          fontWeight: isToday
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
           ),
         ],
       ),

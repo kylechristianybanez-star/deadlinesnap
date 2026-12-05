@@ -763,24 +763,115 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
     final mins = (_remainingSeconds ~/ 60).toString().padLeft(2, '0');
     final secs = (_remainingSeconds % 60).toString().padLeft(2, '0');
 
+    final progress = _focusMinutes > 0
+        ? (1 - (_remainingSeconds / (_focusMinutes * 60))).clamp(0.0, 1.0)
+        : 0.0;
+
     return Scaffold(
       appBar: AppBar(title: const Text('FocusSpace & Analytics')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          GlassCard(
+          FuturisticHeroBanner(
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '$mins:$secs',
-                  style: Theme.of(context).textTheme.displayMedium
-                      ?.copyWith(fontFamily: 'SpaceGrotesk'),
+                  'FOCUSSPACE DEEP-WORK ENGINE',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: AppColors.cyan,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _running
+                      ? 'Focus Session Running'
+                      : 'Distraction-Free Study Timer',
+                  style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Sessions',
+                        value: '$_completedSessionsToday',
+                        icon: Icons.bolt_rounded,
+                        accent: AppColors.cyan,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Focused',
+                        value: '${_loggedMinutesTotal}m',
+                        icon: Icons.timer_rounded,
+                        accent: AppColors.violet,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Completed',
+                        value: '$completedTasks',
+                        icon: Icons.task_alt_rounded,
+                        accent: AppColors.emerald,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          GlassCard(
+            borderColor: _running ? AppColors.cyan : AppColors.violet,
+            child: Column(
+              children: [
+                SizedBox(
+                  width: 210,
+                  height: 210,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      SizedBox(
+                        width: 196,
+                        height: 196,
+                        child: CircularProgressIndicator(
+                          value: progress,
+                          strokeWidth: 10,
+                          backgroundColor: AppColors.slateMuted.withValues(
+                            alpha: 0.25,
+                          ),
+                          color: _running ? AppColors.cyan : AppColors.violet,
+                        ),
+                      ),
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '$mins:$secs',
+                            style: Theme.of(context).textTheme.displayMedium
+                                ?.copyWith(fontFamily: 'SpaceGrotesk'),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '$_focusMinutes min block',
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(color: AppColors.cyan),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
                 Wrap(
                   spacing: 8,
+                  runSpacing: 8,
                   children: [
-                    for (final m in [15, 25, 45, 5])
+                    for (final m in [5, 15, 25, 45, 60])
                       ChoiceChip(
                         label: Text(m == 5 ? '5m Break' : '${m}m Focus'),
                         selected: _focusMinutes == m,
@@ -793,7 +884,21 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
                       ),
                   ],
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 8),
+                Slider(
+                  min: 5,
+                  max: 90,
+                  divisions: 17,
+                  value: _focusMinutes.clamp(5, 90).toDouble(),
+                  label: '$_focusMinutes min',
+                  onChanged: _running
+                      ? null
+                      : (v) => setState(() {
+                          _focusMinutes = v.round();
+                          _remainingSeconds = _focusMinutes * 60;
+                        }),
+                ),
+                const SizedBox(height: 10),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
@@ -807,7 +912,7 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
                       label: Text(_running ? 'Pause' : 'Start Focus'),
                     ),
                     const SizedBox(width: 10),
-                    OutlinedButton(
+                    OutlinedButton.icon(
                       onPressed: () {
                         _timer?.cancel();
                         setState(() {
@@ -815,7 +920,8 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
                           _remainingSeconds = _focusMinutes * 60;
                         });
                       },
-                      child: const Text('Reset'),
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: const Text('Reset'),
                     ),
                   ],
                 ),
@@ -847,10 +953,11 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
                 Text('Completed tasks: $completedTasks'),
                 Text('Focus sessions logged: $_completedSessionsToday'),
                 Text('Total focused minutes: $_loggedMinutesTotal min'),
-                const SizedBox(height: 8),
-                OutlinedButton(
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
                   onPressed: () => _logCompletedSession(_focusMinutes),
-                  child: const Text('Log Manual Focus Session'),
+                  icon: const Icon(Icons.add_task_rounded),
+                  label: const Text('Log Manual Focus Session'),
                 ),
               ],
             ),

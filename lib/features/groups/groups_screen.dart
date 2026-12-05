@@ -10,6 +10,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/config/app_config.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/theme/app_colors.dart';
 import '../../core/widgets/glass_card.dart';
 import '../../data/repositories/app_repositories.dart';
 import '../../data/storage/app_database.dart';
@@ -73,17 +74,70 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     if (mounted) setState(() => _groups = rows);
   }
 
+  Future<void> _deleteGroup(String id) async {
+    await ref.read(appDatabaseProvider).deleteRecord(StorageStores.groups, id);
+    await _loadGroups();
+  }
+
+  Future<void> _deleteGroupTask(
+    Map<String, dynamic> group,
+    int taskIndex,
+  ) async {
+    final copy = Map<String, dynamic>.from(group);
+    final list = List<Map<String, dynamic>>.from(
+      (copy['tasks'] as List? ?? const []).map(
+        (e) => Map<String, dynamic>.from(e as Map),
+      ),
+    );
+    if (taskIndex < 0 || taskIndex >= list.length) return;
+    list.removeAt(taskIndex);
+    copy['tasks'] = list;
+    await ref
+        .read(appDatabaseProvider)
+        .putRecord(StorageStores.groups, copy['id'] as String, copy);
+    await _loadGroups();
+  }
+
+  Future<void> _deleteContribution(
+    Map<String, dynamic> group,
+    int contribIndex,
+  ) async {
+    final copy = Map<String, dynamic>.from(group);
+    final list = List<Map<String, dynamic>>.from(
+      (copy['contributions'] as List? ?? const []).map(
+        (e) => Map<String, dynamic>.from(e as Map),
+      ),
+    );
+    if (contribIndex < 0 || contribIndex >= list.length) return;
+    list.removeAt(contribIndex);
+    copy['contributions'] = list;
+    await ref
+        .read(appDatabaseProvider)
+        .putRecord(StorageStores.groups, copy['id'] as String, copy);
+    await _loadGroups();
+  }
+
   Future<void> _createGroup() async {
     final nameCtrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('New Study / Project Group'),
-        content: TextField(
-          controller: nameCtrl,
-          decoration: const InputDecoration(
-            labelText: 'Group Name *',
-            hintText: 'e.g., CS 101 Capstone Team',
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        title: const FuturisticDialogHeader(
+          icon: Icons.group_add_rounded,
+          title: 'New Study / Project Group',
+          subtitle: 'Create PeerSync QR & task space',
+          accent: AppColors.cyan,
+        ),
+        content: FuturisticFormSection(
+          label: 'Group Name *',
+          accent: AppColors.cyan,
+          child: TextField(
+            controller: nameCtrl,
+            decoration: const InputDecoration(
+              hintText: 'e.g., CS 101 Capstone Team',
+              prefixIcon: Icon(Icons.groups_rounded),
+            ),
           ),
         ),
         actions: [
@@ -340,6 +394,19 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final totalTasksAll = _groups.fold<int>(
+      0,
+      (s, g) => s + ((g['tasks'] as List? ?? const []).length),
+    );
+    final totalContribsCentavos = _groups.fold<int>(0, (s, g) {
+      final list = (g['contributions'] as List? ?? const []);
+      return s +
+          list.fold<int>(
+            0,
+            (cs, c) => cs + ((c as Map)['centavos'] as num).toInt(),
+          );
+    });
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Groups & PeerSync'),
@@ -359,6 +426,59 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
         children: [
+          FuturisticHeroBanner(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'GROUPCONNECT & PEERSYNC',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: AppColors.cyan,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${_groups.length} Active Group(s)',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Groups',
+                        value: '${_groups.length}',
+                        icon: Icons.groups_rounded,
+                        accent: AppColors.cyan,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Tasks',
+                        value: '$totalTasksAll',
+                        icon: Icons.checklist_rounded,
+                        accent: AppColors.violet,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'GroupFund',
+                        value: AppStrings.formatPhpFromCentavos(
+                          totalContribsCentavos,
+                        ),
+                        icon: Icons.payments_rounded,
+                        accent: AppColors.emerald,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
           GlassCard(
             child: Text(
               AppConfig.isCloudConfigured
@@ -401,6 +521,11 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
                         children: [
                           Row(
                             children: [
+                              const Icon(
+                                Icons.groups_rounded,
+                                color: AppColors.cyan,
+                              ),
+                              const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
                                   g['name'] as String,
@@ -414,6 +539,12 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
                                   '${g['role']} · ${g['inviteCode']}',
                                 ),
                               ),
+                              IconButton(
+                                tooltip: 'Delete group',
+                                icon: const Icon(Icons.delete_outline_rounded),
+                                onPressed: () =>
+                                    _deleteGroup(g['id'] as String),
+                              ),
                             ],
                           ),
                           const SizedBox(height: 6),
@@ -422,47 +553,90 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
                           ),
                           const SizedBox(height: 8),
                           for (int ti = 0; ti < tasks.length; ti++)
-                            CheckboxListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              value: (tasks[ti] as Map)['done'] == true,
-                              title: Text(
-                                '${tasks[ti]['title']} (${tasks[ti]['assignee']})',
-                              ),
-                              onChanged: (val) async {
-                                final copy = Map<String, dynamic>.from(g);
-                                final nextTasks = tasks
-                                    .map(
-                                      (e) =>
-                                          Map<String, dynamic>.from(e as Map),
-                                    )
-                                    .toList();
-                                nextTasks[ti]['done'] = val ?? false;
-                                copy['tasks'] = nextTasks;
-                                await ref
-                                    .read(appDatabaseProvider)
-                                    .putRecord(
-                                      StorageStores.groups,
-                                      copy['id'] as String,
-                                      copy,
-                                    );
-                                await _loadGroups();
-                              },
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: CheckboxListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    value: (tasks[ti] as Map)['done'] == true,
+                                    title: Text(
+                                      '${tasks[ti]['title']} (${tasks[ti]['assignee']})',
+                                    ),
+                                    onChanged: (val) async {
+                                      final copy = Map<String, dynamic>.from(g);
+                                      final nextTasks = tasks
+                                          .map(
+                                            (e) => Map<String, dynamic>.from(
+                                              e as Map,
+                                            ),
+                                          )
+                                          .toList();
+                                      nextTasks[ti]['done'] = val ?? false;
+                                      copy['tasks'] = nextTasks;
+                                      await ref
+                                          .read(appDatabaseProvider)
+                                          .putRecord(
+                                            StorageStores.groups,
+                                            copy['id'] as String,
+                                            copy,
+                                          );
+                                      await _loadGroups();
+                                    },
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Remove group task',
+                                  icon: const Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 18,
+                                  ),
+                                  onPressed: () => _deleteGroupTask(g, ti),
+                                ),
+                              ],
                             ),
+                          if (contribs.isNotEmpty) ...[
+                            const Divider(height: 16),
+                            Text(
+                              'Contributions (${contribs.length})',
+                              style: Theme.of(context).textTheme.labelMedium,
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (int ci = 0; ci < contribs.length; ci++)
+                                  InputChip(
+                                    avatar: const Icon(
+                                      Icons.payments_outlined,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      '${(contribs[ci] as Map)['member']}: ${AppStrings.formatPhpFromCentavos(((contribs[ci] as Map)['centavos'] as num).toInt())}',
+                                    ),
+                                    onDeleted: () =>
+                                        _deleteContribution(g, ci),
+                                  ),
+                              ],
+                            ),
+                          ],
                           const SizedBox(height: 8),
                           Wrap(
                             spacing: 8,
                             runSpacing: 8,
                             children: [
-                              OutlinedButton(
+                              OutlinedButton.icon(
                                 onPressed: () => _addGroupTask(g),
-                                child: const Text('+ Task'),
+                                icon: const Icon(Icons.add_task_rounded),
+                                label: const Text('Task'),
                               ),
-                              OutlinedButton(
+                              OutlinedButton.icon(
                                 onPressed: () => _addContribution(g),
-                                child: const Text('+ Contribution'),
+                                icon: const Icon(Icons.payments_outlined),
+                                label: const Text('Contribution'),
                               ),
-                              OutlinedButton(
+                              OutlinedButton.icon(
                                 onPressed: () {
                                   showDialog<void>(
                                     context: context,
@@ -496,11 +670,13 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
                                     ),
                                   );
                                 },
-                                child: const Text('QR Invite / PeerSync'),
+                                icon: const Icon(Icons.qr_code_2_rounded),
+                                label: const Text('QR Invite / PeerSync'),
                               ),
-                              OutlinedButton(
+                              OutlinedButton.icon(
                                 onPressed: () => _exportGroupPdf(g),
-                                child: const Text('Export Report'),
+                                icon: const Icon(Icons.picture_as_pdf_rounded),
+                                label: const Text('Export Report'),
                               ),
                             ],
                           ),

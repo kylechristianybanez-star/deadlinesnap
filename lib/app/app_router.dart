@@ -253,7 +253,15 @@ GoRouter createAppRouter({String initialLocation = AppRoutes.splash}) {
                   ),
                   GoRoute(
                     path: 'reviewer',
-                    builder: (_, _) => const ReviewerMakerScreen(),
+                    builder: (_, state) {
+                      final extra = state.extra as Map<String, dynamic>?;
+                      return ReviewerMakerScreen(
+                        initialTitle: extra?['title'] as String?,
+                        initialSourceText: extra?['sourceText'] as String?,
+                        savedReviewer:
+                            extra?['savedReviewer'] as Map<String, dynamic>?,
+                      );
+                    },
                   ),
                   GoRoute(
                     path: 'flashcards',

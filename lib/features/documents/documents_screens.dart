@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/glass_card.dart';
@@ -118,6 +119,19 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
     );
   }
 
+  void _rotatePage(int index) {
+    final page = _pages[index];
+    final decoded = img.decodeImage(page.bytes);
+    if (decoded == null) return;
+    final rotated = img.copyRotate(decoded, angle: 90);
+    setState(() {
+      _pages[index] = (
+        name: page.name,
+        bytes: Uint8List.fromList(img.encodePng(rotated)),
+      );
+    });
+  }
+
   @override
   void dispose() {
     _nameCtrl.dispose();
@@ -137,6 +151,57 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          FuturisticHeroBanner(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'SNAPPDF & DOCUMENT STUDIO',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: AppColors.cyan,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Merge, Rotate, Split & Compress Offline',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Pages',
+                        value: '${_pages.length}',
+                        icon: Icons.layers_rounded,
+                        accent: AppColors.cyan,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Quality',
+                        value: '$_quality%',
+                        icon: Icons.tune_rounded,
+                        accent: AppColors.violet,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Raw Size',
+                        value: '${(rawTotal / 1024).toStringAsFixed(0)} KB',
+                        icon: Icons.storage_rounded,
+                        accent: AppColors.emerald,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
           GlassCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -202,20 +267,63 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
                   ),
                   const SizedBox(height: 8),
                   for (int i = 0; i < _pages.length; i++)
-                    ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text('Page ${i + 1}: ${_pages[i].name}'),
-                      trailing: i > 0
-                          ? IconButton(
-                              tooltip: 'Move up',
-                              icon: const Icon(Icons.arrow_upward_rounded),
-                              onPressed: () => setState(() {
-                                final item = _pages.removeAt(i);
-                                _pages.insert(i - 1, item);
-                              }),
-                            )
-                          : null,
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.memory(
+                            _pages[i].bytes,
+                            width: 44,
+                            height: 44,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                        title: Text(
+                          'Page ${i + 1}: ${_pages[i].name}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          '${(_pages[i].bytes.length / 1024).toStringAsFixed(1)} KB',
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (i > 0)
+                              IconButton(
+                                tooltip: 'Move up',
+                                icon: const Icon(Icons.arrow_upward_rounded),
+                                onPressed: () => setState(() {
+                                  final item = _pages.removeAt(i);
+                                  _pages.insert(i - 1, item);
+                                }),
+                              ),
+                            if (i < _pages.length - 1)
+                              IconButton(
+                                tooltip: 'Move down',
+                                icon: const Icon(Icons.arrow_downward_rounded),
+                                onPressed: () => setState(() {
+                                  final item = _pages.removeAt(i);
+                                  _pages.insert(i + 1, item);
+                                }),
+                              ),
+                            IconButton(
+                              tooltip: 'Rotate 90°',
+                              icon: const Icon(Icons.rotate_right_rounded),
+                              onPressed: () => _rotatePage(i),
+                            ),
+                            IconButton(
+                              tooltip: 'Remove page',
+                              icon: const Icon(Icons.delete_outline_rounded),
+                              onPressed: () =>
+                                  setState(() => _pages.removeAt(i)),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   const SizedBox(height: 8),
                   TextField(
@@ -278,7 +386,7 @@ class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
   double _boxLeftRatio = 0.1;
   double _boxTopRatio = 0.2;
   double _boxWidthRatio = 0.5;
-  final double _boxHeightRatio = 0.12;
+  double _boxHeightRatio = 0.12;
 
   Future<void> _pickImage() async {
     final res = await FilePicker.platform.pickFiles(
@@ -288,6 +396,36 @@ class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
     if (res != null && res.files.single.bytes != null) {
       setState(() => _bytes = res.files.single.bytes);
     }
+  }
+
+  Future<void> _shareRedactedPng() async {
+    final src = _bytes;
+    if (src == null) return;
+    await Share.shareXFiles([
+      XFile.fromData(
+        src,
+        mimeType: 'image/png',
+        name: 'deadlinesnap_redacted.png',
+      ),
+    ]);
+  }
+
+  Future<void> _exportCleanPdf() async {
+    final src = _bytes;
+    if (src == null) return;
+    final doc = pw.Document();
+    final image = pw.MemoryImage(src);
+    doc.addPage(
+      pw.Page(
+        pageFormat: PdfPageFormat.a4,
+        build: (_) => pw.Center(child: pw.Image(image, fit: pw.BoxFit.contain)),
+      ),
+    );
+    final bytes = await doc.save();
+    await Printing.layoutPdf(
+      name: 'deadlinesnap_redacted.pdf',
+      onLayout: (_) async => bytes,
+    );
   }
 
   /// Irreversibly burns black pixels into selected region and re-encodes PNG
@@ -355,48 +493,102 @@ class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
           ),
           if (_bytes != null) ...[
             const SizedBox(height: 12),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                return Stack(
-                  children: [
-                    Image.memory(_bytes!, width: constraints.maxWidth),
-                    Positioned(
-                      left: _boxLeftRatio * constraints.maxWidth,
-                      top: _boxTopRatio * 240,
-                      width: _boxWidthRatio * constraints.maxWidth,
-                      height: _boxHeightRatio * 240,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.65),
-                          border: Border.all(color: AppColors.coral, width: 2),
-                        ),
+            GlassCard(
+              padding: const EdgeInsets.all(10),
+              child: Stack(
+                children: [
+                  Image.memory(_bytes!, width: double.infinity, fit: BoxFit.fitWidth),
+                  Positioned.fill(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) => Stack(
+                        children: [
+                          Positioned(
+                            left: _boxLeftRatio * constraints.maxWidth,
+                            top: _boxTopRatio * constraints.maxHeight,
+                            width: _boxWidthRatio * constraints.maxWidth,
+                            height: _boxHeightRatio * constraints.maxHeight,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.7),
+                                border: Border.all(
+                                  color: AppColors.coral,
+                                  width: 2,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
-                );
-              },
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 8),
-            Text('Redaction Box X / Y / Width'),
-            Slider(
-              value: _boxLeftRatio,
-              max: 0.8,
-              onChanged: (v) => setState(() => _boxLeftRatio = v),
-            ),
-            Slider(
-              value: _boxTopRatio,
-              max: 0.8,
-              onChanged: (v) => setState(() => _boxTopRatio = v),
-            ),
-            Slider(
-              value: _boxWidthRatio,
-              min: 0.1,
-              max: 0.9,
-              onChanged: (v) => setState(() => _boxWidthRatio = v),
-            ),
-            FilledButton.tonal(
-              onPressed: _burnRedaction,
-              child: const Text('Burn Redaction & Strip Metadata'),
+            GlassCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Redaction Box Position & Size',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 6),
+                  Text('Horizontal X (${(_boxLeftRatio * 100).round()}%)'),
+                  Slider(
+                    value: _boxLeftRatio,
+                    max: 0.85,
+                    onChanged: (v) => setState(() => _boxLeftRatio = v),
+                  ),
+                  Text('Vertical Y (${(_boxTopRatio * 100).round()}%)'),
+                  Slider(
+                    value: _boxTopRatio,
+                    max: 0.85,
+                    onChanged: (v) => setState(() => _boxTopRatio = v),
+                  ),
+                  Text('Width (${(_boxWidthRatio * 100).round()}%)'),
+                  Slider(
+                    value: _boxWidthRatio,
+                    min: 0.08,
+                    max: 0.9,
+                    onChanged: (v) => setState(() => _boxWidthRatio = v),
+                  ),
+                  Text('Height (${(_boxHeightRatio * 100).round()}%)'),
+                  Slider(
+                    value: _boxHeightRatio,
+                    min: 0.05,
+                    max: 0.7,
+                    onChanged: (v) => setState(() => _boxHeightRatio = v),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _burnRedaction,
+                        icon: const Icon(Icons.layers_clear_rounded),
+                        label: const Text('Burn Redaction & Strip Metadata'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _shareRedactedPng,
+                        icon: const Icon(Icons.share_rounded),
+                        label: const Text('Share PNG'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _exportCleanPdf,
+                        icon: const Icon(Icons.picture_as_pdf_rounded),
+                        label: const Text('Export Clean PDF'),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => setState(() => _bytes = null),
+                        icon: const Icon(Icons.clear_rounded),
+                        label: const Text('Clear'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ],
         ],
