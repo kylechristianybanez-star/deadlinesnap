@@ -249,57 +249,72 @@ class FuturisticStatBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GlassCard(
-      onTap: onTap,
-      borderColor: accent.withValues(alpha: 0.38),
-      glowColor: accent,
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: accent.withValues(alpha: 0.35)),
-                ),
-                child: Icon(icon, color: accent, size: 18),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelMedium,
-                ),
-              ),
-            ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 135;
+        final iconBadge = Container(
+          padding: EdgeInsets.all(compact ? 6 : 8),
+          decoration: BoxDecoration(
+            color: accent.withValues(alpha: 0.18),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: accent.withValues(alpha: 0.35)),
           ),
-          const SizedBox(height: 10),
-          Text(
+          child: Icon(icon, color: accent, size: compact ? 16 : 18),
+        );
+        final labelText = Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.labelMedium,
+        );
+        final valueBox = FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
             value,
             maxLines: 1,
-            overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.titleLarge?.copyWith(
               color: accent,
               fontWeight: FontWeight.w700,
             ),
           ),
-          if (subtitle != null) ...[
-            const SizedBox(height: 2),
-            Text(
-              subtitle!,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
-        ],
-      ),
+        );
+
+        return GlassCard(
+          onTap: onTap,
+          borderColor: accent.withValues(alpha: 0.38),
+          glowColor: accent,
+          padding: EdgeInsets.all(compact ? 10 : 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (compact) ...[
+                iconBadge,
+                const SizedBox(height: 6),
+                labelText,
+              ] else
+                Row(
+                  children: [
+                    iconBadge,
+                    const SizedBox(width: 8),
+                    Expanded(child: labelText),
+                  ],
+                ),
+              SizedBox(height: compact ? 6 : 10),
+              valueBox,
+              if (subtitle != null) ...[
+                const SizedBox(height: 2),
+                Text(
+                  subtitle!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -547,4 +562,39 @@ class FuturisticFormSection extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Reusable futuristic confirmation dialog for destructive deletes/clears.
+Future<bool> showConfirmDeleteDialog(
+  BuildContext context, {
+  required String title,
+  required String message,
+  String confirmLabel = 'Delete',
+  Color accent = AppColors.coral,
+}) async {
+  final res = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+      title: FuturisticDialogHeader(
+        icon: Icons.warning_amber_rounded,
+        title: title,
+        accent: accent,
+      ),
+      content: Text(message),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(backgroundColor: accent),
+          icon: const Icon(Icons.delete_outline_rounded),
+          onPressed: () => Navigator.of(ctx).pop(true),
+          label: Text(confirmLabel),
+        ),
+      ],
+    ),
+  );
+  return res == true;
 }

@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
@@ -45,12 +46,17 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
   Future<void> _openTaskEditor([TaskModel? existing]) async {
     final titleCtrl = TextEditingController(text: existing?.title ?? '');
     final notesCtrl = TextEditingController(text: existing?.notes ?? '');
+    final estCtrl = TextEditingController(
+      text: '${existing?.estimatedMinutes ?? 60}',
+    );
+    final customSubCtrl = TextEditingController();
     final subjects = ref.read(subjectsProvider);
     String? subjectId = existing?.subjectId;
     DateTime? dueDate =
         existing?.dueDate ?? DateTime.now().add(const Duration(days: 2));
     int importance = existing?.importanceWeight ?? 3;
     int estMinutes = existing?.estimatedMinutes ?? 60;
+    TaskStatus status = existing?.status ?? TaskStatus.todo;
     String recurrence = existing?.recurrenceRule ?? 'none';
     TaskPriority? override = existing?.manualPriorityOverride;
     List<SubtaskItem> subtasks = [...(existing?.subtasks ?? const [])];
@@ -153,6 +159,38 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                           ),
                         ),
                         const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              final t = await showTimePicker(
+                                context: ctx,
+                                initialTime: TimeOfDay(
+                                  hour: dueDate?.hour ?? 17,
+                                  minute: dueDate?.minute ?? 0,
+                                ),
+                              );
+                              if (t != null) {
+                                final base = dueDate ?? DateTime.now();
+                                setModalState(() {
+                                  dueDate = DateTime(
+                                    base.year,
+                                    base.month,
+                                    base.day,
+                                    t.hour,
+                                    t.minute,
+                                  );
+                                });
+                              }
+                            },
+                            icon: const Icon(Icons.access_time_rounded),
+                            label: Text(
+                              dueDate == null
+                                  ? 'Time'
+                                  : '${dueDate!.hour.toString().padLeft(2, '0')}:${dueDate!.minute.toString().padLeft(2, '0')}',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
                         IconButton(
                           tooltip: 'Clear due date',
                           onPressed: () => setModalState(() => dueDate = null),
@@ -213,6 +251,55 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                       ],
                     ),
                     const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<TaskStatus>(
+                            initialValue: status,
+                            decoration: const InputDecoration(
+                              labelText: 'Status',
+                            ),
+                            items: const [
+                              DropdownMenuItem(
+                                value: TaskStatus.todo,
+                                child: Text('To Do'),
+                              ),
+                              DropdownMenuItem(
+                                value: TaskStatus.inProgress,
+                                child: Text('In Progress'),
+                              ),
+                              DropdownMenuItem(
+                                value: TaskStatus.completed,
+                                child: Text('Completed'),
+                              ),
+                              DropdownMenuItem(
+                                value: TaskStatus.archived,
+                                child: Text('Archived'),
+                              ),
+                            ],
+                            onChanged: (v) {
+                              if (v != null) setModalState(() => status = v);
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                            controller: estCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'Est. Minutes',
+                              prefixIcon: Icon(Icons.timer_outlined),
+                            ),
+                            onChanged: (v) {
+                              final m = int.tryParse(v.trim());
+                              if (m != null && m > 0) estMinutes = m;
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
                     DropdownButtonFormField<TaskPriority?>(
                       initialValue: override,
                       decoration: const InputDecoration(
@@ -266,6 +353,46 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                         ),
                       ],
                     ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: customSubCtrl,
+                            decoration: const InputDecoration(
+                              hintText: 'Add custom subtask step...',
+                            ),
+                            onSubmitted: (_) {
+                              final txt = customSubCtrl.text.trim();
+                              if (txt.isEmpty) return;
+                              setModalState(() {
+                                subtasks = [
+                                  ...subtasks,
+                                  SubtaskItem(id: _uuid.v4(), title: txt),
+                                ];
+                                customSubCtrl.clear();
+                              });
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.tonalIcon(
+                          onPressed: () {
+                            final txt = customSubCtrl.text.trim();
+                            if (txt.isEmpty) return;
+                            setModalState(() {
+                              subtasks = [
+                                ...subtasks,
+                                SubtaskItem(id: _uuid.v4(), title: txt),
+                              ];
+                              customSubCtrl.clear();
+                            });
+                          },
+                          icon: const Icon(Icons.add_rounded, size: 18),
+                          label: const Text('Add'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
                     for (int i = 0; i < subtasks.length; i++)
                       CheckboxListTile(
                         dense: true,
@@ -293,7 +420,8 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                           child: const Text('Cancel'),
                         ),
                         const SizedBox(width: 8),
-                        FilledButton(
+                        FilledButton.icon(
+                          icon: const Icon(Icons.check_rounded),
                           onPressed: () {
                             if (titleCtrl.text.trim().isEmpty) {
                               ScaffoldMessenger.of(ctx).showSnackBar(
@@ -305,7 +433,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                             }
                             Navigator.of(ctx).pop(true);
                           },
-                          child: const Text('Save Task'),
+                          label: const Text('Save Task'),
                         ),
                       ],
                     ),
@@ -326,7 +454,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
       notes: notesCtrl.text.trim(),
       subjectId: subjectId,
       dueDate: dueDate,
-      status: existing?.status ?? TaskStatus.todo,
+      status: status,
       importanceWeight: importance,
       estimatedMinutes: estMinutes,
       subtasks: subtasks,
@@ -349,7 +477,13 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
     final chosen = await showDialog<DateTime>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('SmartReschedule Proposals'),
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        title: const FuturisticDialogHeader(
+          icon: Icons.event_repeat_rounded,
+          title: 'SmartReschedule Proposals',
+          subtitle: 'Pick a lighter upcoming slot',
+          accent: AppColors.cyan,
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -477,7 +611,39 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
         .length;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Tasks & SmartPriority')),
+      appBar: AppBar(
+        title: const Text('Tasks & SmartPriority'),
+        actions: [
+          IconButton(
+            tooltip: 'Deadline Radar',
+            onPressed: () => context.push('/academic/radar'),
+            icon: const Icon(Icons.radar_rounded),
+          ),
+          IconButton(
+            tooltip: 'Time Machine History',
+            onPressed: () => context.push('/academic/history'),
+            icon: const Icon(Icons.history_rounded),
+          ),
+          if (_filter == 'trashed' && filtered.isNotEmpty)
+            IconButton(
+              tooltip: 'Empty Trash',
+              icon: const Icon(Icons.delete_sweep_rounded),
+              onPressed: () async {
+                final ok = await showConfirmDeleteDialog(
+                  context,
+                  title: 'Empty Trash?',
+                  message:
+                      'Permanently delete ${filtered.length} trashed task(s)?',
+                  confirmLabel: 'Empty Trash',
+                );
+                if (!ok) return;
+                for (final t in filtered) {
+                  await ref.read(tasksProvider.notifier).remove(t.id);
+                }
+              },
+            ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _openTaskEditor(),
         icon: const Icon(Icons.add_rounded),
@@ -637,52 +803,136 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                                   const SizedBox(height: 6),
                                   Wrap(
                                     spacing: 6,
+                                    runSpacing: 6,
                                     children: [
                                       ActionChip(
+                                        avatar: const Icon(
+                                          Icons.event_repeat_rounded,
+                                          size: 16,
+                                        ),
                                         label: const Text('Reschedule'),
                                         onPressed: () =>
                                             _proposeReschedule(task),
                                       ),
-                                      if (task.status != TaskStatus.archived)
+                                      if (task.status != TaskStatus.archived &&
+                                          task.status != TaskStatus.trashed)
                                         ActionChip(
+                                          avatar: const Icon(
+                                            Icons.archive_outlined,
+                                            size: 16,
+                                          ),
                                           label: const Text('Archive'),
-                                          onPressed: () => _saveWithHistory(
-                                            task.copyWith(
-                                              status: TaskStatus.archived,
-                                              updatedAt: DateTime.now().toUtc(),
-                                            ),
-                                            'archived',
-                                          ),
+                                          onPressed: () async {
+                                            final prev = task;
+                                            await _saveWithHistory(
+                                              task.copyWith(
+                                                status: TaskStatus.archived,
+                                                updatedAt:
+                                                    DateTime.now().toUtc(),
+                                              ),
+                                              'archived',
+                                            );
+                                            if (context.mounted) {
+                                              ScaffoldMessenger.of(
+                                                context,
+                                              ).showSnackBar(
+                                                SnackBar(
+                                                  content: Text(
+                                                    'Archived "${prev.title}"',
+                                                  ),
+                                                  action: SnackBarAction(
+                                                    label: 'Undo',
+                                                    onPressed: () =>
+                                                        _saveWithHistory(
+                                                          prev,
+                                                          'restored',
+                                                        ),
+                                                  ),
+                                                ),
+                                              );
+                                            }
+                                          },
                                         ),
-                                      if (task.status != TaskStatus.trashed)
+                                      if (task.status == TaskStatus.archived ||
+                                          task.status == TaskStatus.trashed)
                                         ActionChip(
-                                          label: const Text('Trash'),
-                                          onPressed: () => _saveWithHistory(
-                                            task.copyWith(
-                                              status: TaskStatus.trashed,
-                                              updatedAt: DateTime.now().toUtc(),
-                                            ),
-                                            'trashed',
+                                          avatar: const Icon(
+                                            Icons.restore_rounded,
+                                            size: 16,
                                           ),
-                                        )
-                                      else ...[
-                                        ActionChip(
                                           label: const Text('Restore'),
                                           onPressed: () => _saveWithHistory(
                                             task.copyWith(
                                               status: TaskStatus.todo,
-                                              updatedAt: DateTime.now().toUtc(),
+                                              updatedAt:
+                                                  DateTime.now().toUtc(),
                                             ),
                                             'restored',
                                           ),
                                         ),
+                                      if (task.status != TaskStatus.trashed)
                                         ActionChip(
+                                          avatar: const Icon(
+                                            Icons.delete_outline_rounded,
+                                            size: 16,
+                                          ),
+                                          label: const Text('Trash'),
+                                          onPressed: () async {
+                                            final prev = task;
+                                            await _saveWithHistory(
+                                              task.copyWith(
+                                                status: TaskStatus.trashed,
+                                                updatedAt:
+                                                    DateTime.now().toUtc(),
+                                              ),
+                                              'trashed',
+                                            );
+                                            if (context.mounted) {
+                                              ScaffoldMessenger.of(
+                                                context,
+                                              ).showSnackBar(
+                                                SnackBar(
+                                                  content: Text(
+                                                    'Moved "${prev.title}" to Trash',
+                                                  ),
+                                                  action: SnackBarAction(
+                                                    label: 'Undo',
+                                                    onPressed: () =>
+                                                        _saveWithHistory(
+                                                          prev,
+                                                          'restored',
+                                                        ),
+                                                  ),
+                                                ),
+                                              );
+                                            }
+                                          },
+                                        )
+                                      else
+                                        ActionChip(
+                                          avatar: const Icon(
+                                            Icons.delete_forever_rounded,
+                                            size: 16,
+                                            color: AppColors.coral,
+                                          ),
                                           label: const Text('Delete Forever'),
-                                          onPressed: () => ref
-                                              .read(tasksProvider.notifier)
-                                              .remove(task.id),
+                                          onPressed: () async {
+                                            final ok =
+                                                await showConfirmDeleteDialog(
+                                                  context,
+                                                  title: 'Delete Forever?',
+                                                  message:
+                                                      'Permanently delete "${task.title}"? This cannot be undone.',
+                                                  confirmLabel:
+                                                      'Delete Forever',
+                                                );
+                                            if (ok) {
+                                              await ref
+                                                  .read(tasksProvider.notifier)
+                                                  .remove(task.id);
+                                            }
+                                          },
                                         ),
-                                      ],
                                     ],
                                   ),
                                 ],

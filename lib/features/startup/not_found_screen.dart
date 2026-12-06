@@ -40,10 +40,23 @@ class NotFoundScreen extends StatelessWidget {
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
                 const SizedBox(height: 20),
-                FilledButton.icon(
-                  onPressed: () => context.go('/'),
-                  icon: const Icon(Icons.home_rounded),
-                  label: const Text('Return Home'),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    if (context.canPop())
+                      OutlinedButton.icon(
+                        onPressed: () => context.pop(),
+                        icon: const Icon(Icons.arrow_back_rounded),
+                        label: const Text('Go Back'),
+                      ),
+                    FilledButton.icon(
+                      onPressed: () => context.go('/'),
+                      icon: const Icon(Icons.home_rounded),
+                      label: const Text('Return Home'),
+                    ),
+                  ],
                 ),
               ],
             ),

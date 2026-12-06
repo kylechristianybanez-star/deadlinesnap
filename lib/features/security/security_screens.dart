@@ -3,9 +3,11 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -59,6 +61,174 @@ class AppLockService {
   }
 }
 
+/// Enforces App Lock PIN / biometrics on startup & app resume when configured.
+class AppLockGate extends StatefulWidget {
+  const AppLockGate({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<AppLockGate> createState() => _AppLockGateState();
+}
+
+class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
+  final _pinCtrl = TextEditingController();
+  bool _pinRequired = false;
+  bool _unlocked = false;
+  bool _bioAvailable = false;
+  String _error = '';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _checkLock(initial: true);
+  }
+
+  Future<void> _checkLock({bool initial = false}) async {
+    final hasPin = await AppLockService.hasPin();
+    bool bio = false;
+    if (!kIsWeb && hasPin) {
+      try {
+        final auth = LocalAuthentication();
+        bio = await auth.canCheckBiometrics || await auth.isDeviceSupported();
+      } catch (_) {
+        bio = false;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _pinRequired = hasPin;
+      _bioAvailable = bio;
+      if (!hasPin) {
+        _unlocked = true;
+      } else if (initial || !_unlocked) {
+        _unlocked = false;
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _pinRequired) {
+      _unlocked = false;
+      _pinCtrl.clear();
+      _error = '';
+      _checkLock();
+    }
+  }
+
+  Future<void> _verifyPin() async {
+    final ok = await AppLockService.checkPin(_pinCtrl.text.trim());
+    if (!mounted) return;
+    if (ok) {
+      _pinCtrl.clear();
+      setState(() {
+        _unlocked = true;
+        _error = '';
+      });
+    } else {
+      setState(() => _error = 'Incorrect PIN. Please try again.');
+    }
+  }
+
+  Future<void> _unlockBiometric() async {
+    if (kIsWeb) return;
+    try {
+      final auth = LocalAuthentication();
+      final ok = await auth.authenticate(
+        localizedReason: 'Unlock DeadlineSnap',
+      );
+      if (ok && mounted) {
+        setState(() {
+          _unlocked = true;
+          _error = '';
+        });
+      }
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _pinCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_pinRequired || _unlocked) return widget.child;
+    return Stack(
+      children: [
+        widget.child,
+        Positioned.fill(
+          child: Material(
+            color: AppColors.deepSpace.withValues(alpha: 0.96),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 360),
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: GlassCard(
+                    borderColor: AppColors.cyan,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const FuturisticDialogHeader(
+                          icon: Icons.lock_rounded,
+                          title: 'DeadlineSnap Locked',
+                          subtitle: 'Enter your 4–6 digit PIN to continue',
+                          accent: AppColors.cyan,
+                        ),
+                        const SizedBox(height: 14),
+                        TextField(
+                          controller: _pinCtrl,
+                          obscureText: true,
+                          keyboardType: TextInputType.number,
+                          maxLength: 6,
+                          decoration: const InputDecoration(
+                            labelText: 'App Lock PIN',
+                            prefixIcon: Icon(Icons.pin_rounded),
+                          ),
+                          onSubmitted: (_) => _verifyPin(),
+                        ),
+                        if (_error.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            _error,
+                            style: const TextStyle(color: AppColors.coral),
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            onPressed: _verifyPin,
+                            icon: const Icon(Icons.lock_open_rounded),
+                            label: const Text('Unlock'),
+                          ),
+                        ),
+                        if (_bioAvailable) ...[
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            onPressed: _unlockBiometric,
+                            icon: const Icon(Icons.fingerprint_rounded),
+                            label: const Text('Use Biometrics'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// #131 App Lock, #132 Permission Manager, #133 Secure Storage,
 /// #135 Privacy Controls, #138 Redacted Diagnostics, #142 Data Deletion.
 class SecurityScreen extends ConsumerStatefulWidget {
@@ -100,29 +270,70 @@ class _SecurityScreenState extends ConsumerState<SecurityScreen> {
 
   Future<void> _configurePin() async {
     final pinCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Set 4-6 Digit App Lock PIN'),
-        content: TextField(
-          controller: pinCtrl,
-          keyboardType: TextInputType.number,
-          obscureText: true,
-          maxLength: 6,
-          decoration: const InputDecoration(labelText: 'PIN (4-6 digits)'),
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        title: const FuturisticDialogHeader(
+          icon: Icons.lock_outline_rounded,
+          title: 'Set 4–6 Digit App Lock PIN',
+          subtitle: 'Protects your local student workspace',
+          accent: AppColors.cyan,
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: pinCtrl,
+              keyboardType: TextInputType.number,
+              obscureText: true,
+              maxLength: 6,
+              decoration: const InputDecoration(
+                labelText: 'New PIN (4–6 digits)',
+                prefixIcon: Icon(Icons.pin_rounded),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: confirmCtrl,
+              keyboardType: TextInputType.number,
+              obscureText: true,
+              maxLength: 6,
+              decoration: const InputDecoration(
+                labelText: 'Confirm PIN',
+                prefixIcon: Icon(Icons.check_circle_outline_rounded),
+              ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('Cancel'),
           ),
-          FilledButton(
+          FilledButton.icon(
+            icon: const Icon(Icons.check_rounded),
             onPressed: () {
               final p = pinCtrl.text.trim();
-              if (!RegExp(r'^\d{4,6}$').hasMatch(p)) return;
+              final c = confirmCtrl.text.trim();
+              if (!RegExp(r'^\d{4,6}$').hasMatch(p)) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  const SnackBar(
+                    content: Text('PIN must be 4 to 6 numeric digits.'),
+                  ),
+                );
+                return;
+              }
+              if (p != c) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  const SnackBar(content: Text('PIN confirmation does not match.')),
+                );
+                return;
+              }
               Navigator.of(ctx).pop(true);
             },
-            child: const Text('Save PIN'),
+            label: const Text('Save PIN'),
           ),
         ],
       ),
@@ -131,7 +342,7 @@ class _SecurityScreenState extends ConsumerState<SecurityScreen> {
       await AppLockService.savePin(pinCtrl.text.trim());
       await _loadState();
       if (mounted) {
-        setState(() => _lockStatus = 'Salted PIN saved.');
+        setState(() => _lockStatus = 'Salted PIN saved and active.');
       }
     }
   }
@@ -160,43 +371,53 @@ class _SecurityScreenState extends ConsumerState<SecurityScreen> {
     }
   }
 
-  /// #142 Confirmed full local data wipe.
+  /// Confirmed full local data wipe.
   Future<void> _wipeLocalData() async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Delete All Local Data?'),
-        content: const Text(
-          'This permanently deletes all local tasks, schedules, notes, announcements, financial records, and AI cache on this device. Export a backup first if needed.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppColors.coral),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Delete Everything'),
-          ),
-        ],
-      ),
+    final confirm = await showConfirmDeleteDialog(
+      context,
+      title: 'Delete All Local Data?',
+      message:
+          'This permanently deletes all local tasks, schedules, notes, announcements, financial records, flashcards, grades, and App Lock PIN on this device. Export a backup first if needed.',
+      confirmLabel: 'Delete Everything',
     );
-    if (confirm != true || !mounted) return;
+    if (!confirm || !mounted) return;
     await ref.read(appDatabaseProvider).clearAllData();
+    await AppLockService.clearPin();
     await Future.wait([
+      ref.read(preferencesProvider.notifier).load(),
       ref.read(tasksProvider.notifier).load(),
+      ref.read(taskHistoryProvider.notifier).load(),
       ref.read(subjectsProvider.notifier).load(),
+      ref.read(semestersProvider.notifier).load(),
       ref.read(schedulesProvider.notifier).load(),
       ref.read(announcementsProvider.notifier).load(),
       ref.read(transactionsProvider.notifier).load(),
       ref.read(savingsGoalsProvider.notifier).load(),
       ref.read(quickNotesProvider.notifier).load(),
+      ref.read(flashcardsProvider.notifier).load(),
+      ref.read(gradesProvider.notifier).load(),
     ]);
+    await _loadState();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('All local records cleared.')),
       );
+    }
+  }
+
+  Future<void> _disablePin() async {
+    final confirm = await showConfirmDeleteDialog(
+      context,
+      title: 'Disable App Lock PIN?',
+      message: 'Anyone using this device will be able to open DeadlineSnap without a PIN.',
+      confirmLabel: 'Disable PIN',
+      accent: AppColors.amber,
+    );
+    if (!confirm) return;
+    await AppLockService.clearPin();
+    await _loadState();
+    if (mounted) {
+      setState(() => _lockStatus = 'App Lock PIN disabled.');
     }
   }
 
@@ -212,38 +433,39 @@ class _SecurityScreenState extends ConsumerState<SecurityScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'App Lock (#131)',
+                  'App Lock & Device Privacy',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 6),
                 Text(
                   kIsWeb
                       ? 'Web Limitation: Browser local storage can be inspected or cleared by the device owner; web PIN lock is a convenience privacy screen.'
-                      : 'Android uses salted PIN verification + optional OS biometrics ($_biometricsAvailable).',
+                      : 'Salted PIN verification + ${_biometricsAvailable ? "OS biometrics available on this device" : "PIN-only (no biometrics hardware detected)"}.',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
+                  runSpacing: 8,
                   children: [
-                    FilledButton(
+                    FilledButton.icon(
                       onPressed: _configurePin,
-                      child: Text(
+                      icon: const Icon(Icons.lock_rounded),
+                      label: Text(
                         _pinEnabled ? 'Change PIN' : 'Enable PIN Lock',
                       ),
                     ),
                     if (_pinEnabled)
-                      OutlinedButton(
-                        onPressed: () async {
-                          await AppLockService.clearPin();
-                          await _loadState();
-                        },
-                        child: const Text('Disable PIN'),
+                      OutlinedButton.icon(
+                        onPressed: _disablePin,
+                        icon: const Icon(Icons.lock_open_rounded),
+                        label: const Text('Disable PIN'),
                       ),
                     if (!kIsWeb)
-                      OutlinedButton(
+                      OutlinedButton.icon(
                         onPressed: _testBiometric,
-                        child: const Text('Test Biometrics'),
+                        icon: const Icon(Icons.fingerprint_rounded),
+                        label: const Text('Test Biometrics'),
                       ),
                   ],
                 ),
@@ -260,7 +482,10 @@ class _SecurityScreenState extends ConsumerState<SecurityScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Least-Privilege Permissions (#132)'),
+                Text(
+                  'Least-Privilege Permissions',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
                 SizedBox(height: 6),
                 Text(
                   '• Camera: Requested ONLY when tapping Camera in Snap.\n'
@@ -278,7 +503,7 @@ class _SecurityScreenState extends ConsumerState<SecurityScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Data Deletion (#142)',
+                  'Local Data Wipe',
                   style: Theme.of(context).textTheme.titleMedium
                       ?.copyWith(color: AppColors.coral),
                 ),
@@ -387,11 +612,39 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
     }
   }
 
+  Future<void> _shareQrAsset(String title, String assetPath) async {
+    try {
+      final data = await rootBundle.load(assetPath);
+      final bytes = data.buffer.asUint8List();
+      final ext = assetPath.split('.').last;
+      final mime = ext == 'webp' ? 'image/webp' : 'image/png';
+      await Share.shareXFiles([
+        XFile.fromData(
+          bytes,
+          mimeType: mime,
+          name: 'deadlinesnap_${_provider.toLowerCase()}_qr.$ext',
+        ),
+      ], text: title);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Unable to share QR image: $e')),
+        );
+      }
+    }
+  }
+
   void _openFullScreenQr(String title, String assetPath) {
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(title),
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        title: FuturisticDialogHeader(
+          icon: Icons.qr_code_2_rounded,
+          title: title,
+          subtitle: 'Scan or share QR code image',
+          accent: _qrInfos[_provider]!.accent,
+        ),
         content: Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -406,6 +659,11 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
           ),
         ),
         actions: [
+          TextButton.icon(
+            onPressed: () => _shareQrAsset(title, assetPath),
+            icon: const Icon(Icons.share_rounded),
+            label: const Text('Share QR'),
+          ),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(),
             child: const Text('Close'),
@@ -418,6 +676,7 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
   @override
   Widget build(BuildContext context) {
     const authorized = AppConfig.enableAuthorizedDonationQrs;
+    final animate = !MediaQuery.disableAnimationsOf(context);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Support DeadlineSnap')),
@@ -426,6 +685,7 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
         children: [
           AnimatedReveal(
             index: 0,
+            enabled: animate,
             child: FuturisticHeroBanner(
               colors: const [
                 Color(0xFF312E81),
@@ -482,6 +742,7 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
           else
             AnimatedReveal(
               index: 1,
+              enabled: animate,
               child: GlassCard(
                 borderColor: _qrInfos[_provider]!.accent.withValues(alpha: 0.45),
                 glowColor: _qrInfos[_provider]!.accent,
@@ -617,10 +878,25 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      onPressed: _openOfficialAppInfo,
-                      icon: const Icon(Icons.open_in_new_rounded),
-                      label: Text('Open $_provider Official Info'),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: _openOfficialAppInfo,
+                          icon: const Icon(Icons.open_in_new_rounded),
+                          label: Text('Open $_provider Official Info'),
+                        ),
+                        FilledButton.tonalIcon(
+                          onPressed: () => _shareQrAsset(
+                            _qrInfos[_provider]!.label,
+                            _qrInfos[_provider]!.asset,
+                          ),
+                          icon: const Icon(Icons.share_rounded),
+                          label: const Text('Save / Share QR'),
+                        ),
+                      ],
                     ),
                   ],
                 ),

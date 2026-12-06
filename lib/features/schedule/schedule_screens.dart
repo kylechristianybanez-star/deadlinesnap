@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
@@ -37,21 +38,24 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
   String _view = 'week'; // day, week, month
   int _selectedDay = DateTime.now().weekday;
 
-  Future<void> _addEntry() async {
-    final titleCtrl = TextEditingController();
-    final roomCtrl = TextEditingController();
-    int day = _selectedDay;
-    int startMin = 9 * 60;
-    int endMin = 10 * 60 + 30;
-    String kind = 'class';
+  Future<void> _addOrEditEntry([ScheduleEntryModel? existing]) async {
+    final titleCtrl = TextEditingController(text: existing?.title ?? '');
+    final roomCtrl = TextEditingController(text: existing?.room ?? '');
+    int day = existing?.dayOfWeek ?? _selectedDay;
+    int startMin = existing?.startMinutes ?? 9 * 60;
+    int endMin = existing?.endMinutes ?? 10 * 60 + 30;
+    String kind = existing?.kind ?? 'class';
 
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
-          title: const FuturisticDialogHeader(
+          titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          title: FuturisticDialogHeader(
             icon: Icons.calendar_month_rounded,
-            title: 'Add Schedule Block',
+            title: existing == null
+                ? 'Add Schedule Block'
+                : 'Edit Schedule Block',
             subtitle: 'SmartConflict & FreeTimePlanner aware',
             accent: AppColors.violetSoft,
           ),
@@ -89,7 +93,8 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                 Row(
                   children: [
                     Expanded(
-                      child: OutlinedButton(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.schedule_rounded, size: 16),
                         onPressed: () async {
                           final picked = await showTimePicker(
                             context: ctx,
@@ -104,12 +109,13 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                             );
                           }
                         },
-                        child: Text('Start: ${_fmtMinutes(startMin)}'),
+                        label: Text('Start: ${_fmtMinutes(startMin)}'),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: OutlinedButton(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.schedule_rounded, size: 16),
                         onPressed: () async {
                           final picked = await showTimePicker(
                             context: ctx,
@@ -124,7 +130,7 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                             );
                           }
                         },
-                        child: Text('End: ${_fmtMinutes(endMin)}'),
+                        label: Text('End: ${_fmtMinutes(endMin)}'),
                       ),
                     ),
                   ],
@@ -152,14 +158,28 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
               onPressed: () => Navigator.of(ctx).pop(false),
               child: const Text('Cancel'),
             ),
-            FilledButton(
+            FilledButton.icon(
+              icon: const Icon(Icons.check_rounded),
               onPressed: () {
-                if (titleCtrl.text.trim().isEmpty || endMin <= startMin) {
+                if (titleCtrl.text.trim().isEmpty) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(
+                      content: Text('Please enter a class or event title.'),
+                    ),
+                  );
+                  return;
+                }
+                if (endMin <= startMin) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(
+                      content: Text('End time must be after start time.'),
+                    ),
+                  );
                   return;
                 }
                 Navigator.of(ctx).pop(true);
               },
-              child: const Text('Save'),
+              label: const Text('Save'),
             ),
           ],
         ),
@@ -171,7 +191,7 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
           .read(schedulesProvider.notifier)
           .upsert(
             ScheduleEntryModel(
-              id: _uuid.v4(),
+              id: existing?.id ?? _uuid.v4(),
               title: titleCtrl.text.trim(),
               dayOfWeek: day,
               startMinutes: startMin,
@@ -190,7 +210,13 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('ScheduleSnap Timetable Import'),
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        title: const FuturisticDialogHeader(
+          icon: Icons.playlist_add_rounded,
+          title: 'ScheduleSnap Timetable Import',
+          subtitle: 'Paste timetable rows to add automatically',
+          accent: AppColors.cyan,
+        ),
         content: TextField(
           controller: textCtrl,
           maxLines: 6,
@@ -291,6 +317,16 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
         title: const Text('SmartCalendar & Schedule'),
         actions: [
           IconButton(
+            tooltip: 'Campus Mode',
+            onPressed: () => context.push('/academic/campus'),
+            icon: const Icon(Icons.backpack_rounded),
+          ),
+          IconButton(
+            tooltip: 'What-If Planner',
+            onPressed: () => context.push('/academic/whatif'),
+            icon: const Icon(Icons.science_rounded),
+          ),
+          IconButton(
             tooltip: 'ScheduleSnap Import',
             onPressed: _openScheduleSnapImport,
             icon: const Icon(Icons.playlist_add_rounded),
@@ -298,7 +334,7 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _addEntry,
+        onPressed: () => _addOrEditEntry(),
         icon: const Icon(Icons.add_rounded),
         label: const Text('Add Block'),
       ),
@@ -374,29 +410,43 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
           ),
           const SizedBox(height: 12),
           if (_view == 'month')
-            GlassCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Monthly Deadlines & Milestones',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 8),
-                  if (tasks.where((t) => t.dueDate != null).isEmpty)
-                    const Text('No dated deadlines this month.')
-                  else
-                    for (final t
-                        in tasks.where((t) => t.dueDate != null).take(12))
-                      ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.event_note_rounded),
-                        title: Text(t.title),
-                        subtitle: Text(AppStrings.formatDate(t.dueDate!)),
+            Builder(
+              builder: (context) {
+                final monthTasks =
+                    tasks
+                        .where(
+                          (t) =>
+                              t.dueDate != null &&
+                              t.dueDate!.year == now.year &&
+                              t.dueDate!.month == now.month,
+                        )
+                        .toList()
+                      ..sort((a, b) => a.dueDate!.compareTo(b.dueDate!));
+                return GlassCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Deadlines (${now.month}/${now.year})',
+                        style: Theme.of(context).textTheme.titleMedium,
                       ),
-                ],
-              ),
+                      const SizedBox(height: 8),
+                      if (monthTasks.isEmpty)
+                        const Text('No dated deadlines this month.')
+                      else
+                        for (final t in monthTasks)
+                          ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: const Icon(Icons.event_note_rounded),
+                            title: Text(t.title),
+                            subtitle: Text(AppStrings.formatDate(t.dueDate!)),
+                            onTap: () => context.push('/academic/tasks'),
+                          ),
+                    ],
+                  ),
+                );
+              },
             )
           else ...[
             if (visibleEntries.isEmpty)
@@ -408,17 +458,38 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: GlassCard(
+                    onTap: () => _addOrEditEntry(e),
                     child: ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text('${_dayNames[e.dayOfWeek]} · ${e.title}'),
                       subtitle: Text(
                         '${_fmtMinutes(e.startMinutes)} – ${_fmtMinutes(e.endMinutes)}${e.room.isEmpty ? '' : ' · ${e.room}'}',
                       ),
-                      trailing: IconButton(
-                        tooltip: 'Remove schedule entry',
-                        icon: const Icon(Icons.delete_outline_rounded),
-                        onPressed: () =>
-                            ref.read(schedulesProvider.notifier).remove(e.id),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Edit block',
+                            icon: const Icon(Icons.edit_rounded),
+                            onPressed: () => _addOrEditEntry(e),
+                          ),
+                          IconButton(
+                            tooltip: 'Remove schedule entry',
+                            icon: const Icon(Icons.delete_outline_rounded),
+                            onPressed: () async {
+                              final ok = await showConfirmDeleteDialog(
+                                context,
+                                title: 'Remove Schedule Block?',
+                                message: 'Remove "${e.title}"?',
+                              );
+                              if (ok) {
+                                await ref
+                                    .read(schedulesProvider.notifier)
+                                    .remove(e.id);
+                              }
+                            },
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -460,11 +531,18 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
 }
 
 /// #26 Campus Mode (zero location tracking) & #27 SchoolReady tomorrow checklist.
-class CampusModeScreen extends ConsumerWidget {
+class CampusModeScreen extends ConsumerStatefulWidget {
   const CampusModeScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<CampusModeScreen> createState() => _CampusModeScreenState();
+}
+
+class _CampusModeScreenState extends ConsumerState<CampusModeScreen> {
+  final Set<String> _packedItems = {};
+
+  @override
+  Widget build(BuildContext context) {
     final now = DateTime.now();
     final tomorrow = DateTime(now.year, now.month, now.day + 1);
     final schedules = ref.watch(schedulesProvider);
@@ -474,6 +552,24 @@ class CampusModeScreen extends ConsumerWidget {
     final tomorrowClasses =
         schedules.where((s) => s.dayOfWeek == tomorrow.weekday).toList()
           ..sort((a, b) => a.startMinutes.compareTo(b.startMinutes));
+
+    final tomorrowSubjectIds = {
+      for (final c in tomorrowClasses)
+        if (c.subjectId != null) c.subjectId!,
+    };
+    final tomorrowSubjects = tomorrowSubjectIds.isNotEmpty
+        ? subjects.where((s) => tomorrowSubjectIds.contains(s.id)).toList()
+        : subjects.where((s) {
+            final tText = tomorrowClasses
+                .map((c) => c.title.toLowerCase())
+                .join(' ');
+            return tomorrowClasses.isEmpty ||
+                tText.contains(s.code.toLowerCase()) ||
+                tText.contains(s.title.toLowerCase());
+          }).toList();
+    final packSubjects = tomorrowSubjects
+        .where((s) => s.materials.isNotEmpty)
+        .toList();
 
     final tomorrowTasks = tasks
         .where(
@@ -519,20 +615,53 @@ class CampusModeScreen extends ConsumerWidget {
                   const Text('• No classes scheduled tomorrow.')
                 else
                   for (final c in tomorrowClasses)
-                    Text(
-                      '• ${_fmtMinutes(c.startMinutes)}: ${c.title} ${c.room}',
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      value: _packedItems.contains('cls_${c.id}'),
+                      onChanged: (v) => setState(() {
+                        v == true
+                            ? _packedItems.add('cls_${c.id}')
+                            : _packedItems.remove('cls_${c.id}');
+                      }),
+                      title: Text(
+                        '${_fmtMinutes(c.startMinutes)}: ${c.title} ${c.room}',
+                      ),
                     ),
                 const SizedBox(height: 8),
                 Text('Deadlines Due Tomorrow (${tomorrowTasks.length}):'),
                 if (tomorrowTasks.isEmpty)
                   const Text('• No tasks due tomorrow.')
                 else
-                  for (final t in tomorrowTasks) Text('• ${t.title}'),
-                const SizedBox(height: 8),
-                Text('SmartPack Materials:'),
-                for (final sub in subjects)
-                  if (sub.materials.isNotEmpty)
-                    Text('• ${sub.code}: ${sub.materials.join(', ')}'),
+                  for (final t in tomorrowTasks)
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      value: _packedItems.contains('tsk_${t.id}'),
+                      onChanged: (v) => setState(() {
+                        v == true
+                            ? _packedItems.add('tsk_${t.id}')
+                            : _packedItems.remove('tsk_${t.id}');
+                      }),
+                      title: Text(t.title),
+                    ),
+                if (packSubjects.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  const Text('SmartPack Materials:'),
+                  for (final sub in packSubjects)
+                    for (final m in sub.materials)
+                      CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        value: _packedItems.contains('mat_${sub.id}_$m'),
+                        onChanged: (v) => setState(() {
+                          v == true
+                              ? _packedItems.add('mat_${sub.id}_$m')
+                              : _packedItems.remove('mat_${sub.id}_$m');
+                        }),
+                        title: Text('${sub.code}: $m'),
+                      ),
+                ],
               ],
             ),
           ),
@@ -554,8 +683,8 @@ class WhatIfPlannerScreen extends ConsumerStatefulWidget {
 class _WhatIfPlannerScreenState extends ConsumerState<WhatIfPlannerScreen> {
   final List<ScheduleEntryModel> _sandboxAdds = [];
   int _testDay = 1;
-  final int _testStart = 10 * 60;
-  final int _testEnd = 11 * 60 + 30;
+  int _testStart = 10 * 60;
+  int _testEnd = 11 * 60 + 30;
   final _titleCtrl = TextEditingController(text: 'Extra Review Block');
 
   @override
@@ -599,12 +728,68 @@ class _WhatIfPlannerScreenState extends ConsumerState<WhatIfPlannerScreen> {
                   ],
                   onChanged: (v) => setState(() => _testDay = v ?? 1),
                 ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.schedule_rounded, size: 16),
+                        onPressed: () async {
+                          final picked = await showTimePicker(
+                            context: context,
+                            initialTime: TimeOfDay(
+                              hour: _testStart ~/ 60,
+                              minute: _testStart % 60,
+                            ),
+                          );
+                          if (picked != null) {
+                            setState(
+                              () => _testStart = picked.hour * 60 + picked.minute,
+                            );
+                          }
+                        },
+                        label: Text('Start: ${_fmtMinutes(_testStart)}'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.schedule_rounded, size: 16),
+                        onPressed: () async {
+                          final picked = await showTimePicker(
+                            context: context,
+                            initialTime: TimeOfDay(
+                              hour: _testEnd ~/ 60,
+                              minute: _testEnd % 60,
+                            ),
+                          );
+                          if (picked != null) {
+                            setState(
+                              () => _testEnd = picked.hour * 60 + picked.minute,
+                            );
+                          }
+                        },
+                        label: Text('End: ${_fmtMinutes(_testEnd)}'),
+                      ),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
+                  runSpacing: 8,
                   children: [
-                    FilledButton(
+                    FilledButton.icon(
+                      icon: const Icon(Icons.add_circle_outline_rounded),
                       onPressed: () {
+                        if (_testEnd <= _testStart) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('End time must be after start time.'),
+                            ),
+                          );
+                          return;
+                        }
                         setState(() {
                           _sandboxAdds.add(
                             ScheduleEntryModel(
@@ -620,14 +805,18 @@ class _WhatIfPlannerScreenState extends ConsumerState<WhatIfPlannerScreen> {
                           );
                         });
                       },
-                      child: const Text('Simulate Add (10:00-11:30)'),
+                      label: Text(
+                        'Simulate Add (${_fmtMinutes(_testStart)}–${_fmtMinutes(_testEnd)})',
+                      ),
                     ),
-                    OutlinedButton(
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.refresh_rounded),
                       onPressed: () => setState(() => _sandboxAdds.clear()),
-                      child: const Text('Reset Sandbox'),
+                      label: const Text('Reset Sandbox'),
                     ),
                     if (_sandboxAdds.isNotEmpty)
-                      FilledButton.tonal(
+                      FilledButton.tonalIcon(
+                        icon: const Icon(Icons.check_rounded),
                         onPressed: () async {
                           for (final item in _sandboxAdds) {
                             await ref
@@ -643,13 +832,45 @@ class _WhatIfPlannerScreenState extends ConsumerState<WhatIfPlannerScreen> {
                             );
                           }
                         },
-                        child: const Text('Apply to Schedule'),
+                        label: const Text('Apply to Schedule'),
                       ),
                   ],
                 ),
               ],
             ),
           ),
+          if (_sandboxAdds.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            GlassCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Simulated Blocks (${_sandboxAdds.length})',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 6),
+                  for (int i = 0; i < _sandboxAdds.length; i++)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        '${_dayNames[_sandboxAdds[i].dayOfWeek]} · ${_sandboxAdds[i].title}',
+                      ),
+                      subtitle: Text(
+                        '${_fmtMinutes(_sandboxAdds[i].startMinutes)} – ${_fmtMinutes(_sandboxAdds[i].endMinutes)}',
+                      ),
+                      trailing: IconButton(
+                        tooltip: 'Remove block',
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: () =>
+                            setState(() => _sandboxAdds.removeAt(i)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           GlassCard(
             borderColor: conflicts.isEmpty
@@ -682,6 +903,7 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
   bool _ambientSoundOn = false;
   Timer? _timer;
   int _completedSessionsToday = 0;
+  int _totalSessionsAll = 0;
   int _loggedMinutesTotal = 0;
 
   @override
@@ -694,13 +916,23 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
     final rows = await ref
         .read(appDatabaseProvider)
         .listRecords(StorageStores.focusSessions);
+    final nowLocal = DateTime.now();
+    int todayCount = 0;
     int total = 0;
     for (final r in rows) {
       total += (r['minutes'] as num?)?.toInt() ?? 0;
+      final dt = DateTime.tryParse((r['completedAt'] as String?) ?? '')?.toLocal();
+      if (dt != null &&
+          dt.year == nowLocal.year &&
+          dt.month == nowLocal.month &&
+          dt.day == nowLocal.day) {
+        todayCount++;
+      }
     }
     if (mounted) {
       setState(() {
-        _completedSessionsToday = rows.length;
+        _completedSessionsToday = todayCount;
+        _totalSessionsAll = rows.length;
         _loggedMinutesTotal = total;
       });
     }
@@ -795,7 +1027,7 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
                   children: [
                     Expanded(
                       child: FuturisticStatBox(
-                        label: 'Sessions',
+                        label: 'Today',
                         value: '$_completedSessionsToday',
                         icon: Icons.bolt_rounded,
                         accent: AppColors.cyan,
@@ -825,9 +1057,22 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
             ),
           ),
           const SizedBox(height: 12),
-          GlassCard(
-            borderColor: _running ? AppColors.cyan : AppColors.violet,
-            child: Column(
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 280),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(20),
+              gradient: _ambientSoundOn
+                  ? LinearGradient(
+                      colors: [
+                        AppColors.cyan.withValues(alpha: 0.08),
+                        AppColors.violet.withValues(alpha: 0.12),
+                      ],
+                    )
+                  : null,
+            ),
+            child: GlassCard(
+              borderColor: _running ? AppColors.cyan : AppColors.violet,
+              child: Column(
               children: [
                 SizedBox(
                   width: 210,
@@ -933,12 +1178,13 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
                   title: const Text('Quiet Ambient Focus Mode'),
                   subtitle: Text(
                     _ambientSoundOn
-                        ? 'Visual focus pacing active (zero background audio drain)'
+                        ? 'Visual calm tint active (zero background audio drain)'
                         : 'Silent mode',
                   ),
                 ),
               ],
             ),
+          ),
           ),
           const SizedBox(height: 14),
           GlassCard(
@@ -951,13 +1197,38 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text('Completed tasks: $completedTasks'),
-                Text('Focus sessions logged: $_completedSessionsToday'),
+                Text('Sessions today: $_completedSessionsToday · All-time: $_totalSessionsAll'),
                 Text('Total focused minutes: $_loggedMinutesTotal min'),
                 const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: () => _logCompletedSession(_focusMinutes),
-                  icon: const Icon(Icons.add_task_rounded),
-                  label: const Text('Log Manual Focus Session'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () => _logCompletedSession(_focusMinutes),
+                      icon: const Icon(Icons.add_task_rounded),
+                      label: const Text('Log Manual Focus Session'),
+                    ),
+                    if (_totalSessionsAll > 0)
+                      TextButton.icon(
+                        onPressed: () async {
+                          final ok = await showConfirmDeleteDialog(
+                            context,
+                            title: 'Clear Focus History?',
+                            message: 'Reset all $_totalSessionsAll logged sessions?',
+                            confirmLabel: 'Clear',
+                          );
+                          if (ok) {
+                            await ref
+                                .read(appDatabaseProvider)
+                                .clearStore(StorageStores.focusSessions);
+                            await _loadFocusStats();
+                          }
+                        },
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        label: const Text('Clear Sessions'),
+                      ),
+                  ],
                 ),
               ],
             ),

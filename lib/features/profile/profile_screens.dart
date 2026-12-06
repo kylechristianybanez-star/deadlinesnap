@@ -35,7 +35,7 @@ class SettingsAndAiScreen extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Language (#123)',
+                  'Language',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 8),
@@ -269,7 +269,7 @@ class AppearanceScreen extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Theme Mode (#116)',
+                  'Theme Mode',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 8),
@@ -291,7 +291,7 @@ class AppearanceScreen extends ConsumerWidget {
                   onChanged: (v) => ref
                       .read(preferencesProvider.notifier)
                       .update(prefs.copyWith(performanceMode: v)),
-                  title: const Text('Performance Mode (#120)'),
+                  title: const Text('Performance Mode'),
                   subtitle: const Text(
                     'Reduces animations & heavy visual effects',
                   ),
@@ -302,7 +302,7 @@ class AppearanceScreen extends ConsumerWidget {
                   onChanged: (v) => ref
                       .read(preferencesProvider.notifier)
                       .update(prefs.copyWith(hapticsEnabled: v)),
-                  title: const Text('Haptic Feedback (#119)'),
+                  title: const Text('Haptic Feedback'),
                 ),
               ],
             ),
@@ -313,25 +313,87 @@ class AppearanceScreen extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Dashboard Card Visibility (#117)',
+                  'Dashboard Card Order & Visibility',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
-                for (final cardId in prefs.dashboardCardOrder)
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: !prefs.hiddenDashboardCards.contains(cardId),
-                    onChanged: (visible) {
-                      final hidden = [...prefs.hiddenDashboardCards];
-                      if (visible) {
-                        hidden.remove(cardId);
-                      } else if (!hidden.contains(cardId)) {
-                        hidden.add(cardId);
-                      }
-                      ref
-                          .read(preferencesProvider.notifier)
-                          .update(prefs.copyWith(hiddenDashboardCards: hidden));
+                const SizedBox(height: 4),
+                for (int i = 0; i < prefs.dashboardCardOrder.length; i++)
+                  Builder(
+                    builder: (context) {
+                      final cardId = prefs.dashboardCardOrder[i];
+                      final label = switch (cardId) {
+                        'academic_summary' => 'Academic Summary',
+                        'upcoming_deadlines' => 'Upcoming Deadlines',
+                        'finance_summary' => 'Finance Summary',
+                        'class_pulse' => 'ClassPulse & Schedule',
+                        'savings_progress' => 'Savings Progress',
+                        _ => cardId.replaceAll('_', ' '),
+                      };
+                      final visible =
+                          !prefs.hiddenDashboardCards.contains(cardId);
+                      return Row(
+                        children: [
+                          IconButton(
+                            tooltip: 'Move up',
+                            icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                            onPressed: i == 0
+                                ? null
+                                : () {
+                                    final order = [...prefs.dashboardCardOrder];
+                                    final item = order.removeAt(i);
+                                    order.insert(i - 1, item);
+                                    ref
+                                        .read(preferencesProvider.notifier)
+                                        .update(
+                                          prefs.copyWith(
+                                            dashboardCardOrder: order,
+                                          ),
+                                        );
+                                  },
+                          ),
+                          IconButton(
+                            tooltip: 'Move down',
+                            icon: const Icon(Icons.arrow_downward_rounded, size: 18),
+                            onPressed: i == prefs.dashboardCardOrder.length - 1
+                                ? null
+                                : () {
+                                    final order = [...prefs.dashboardCardOrder];
+                                    final item = order.removeAt(i);
+                                    order.insert(i + 1, item);
+                                    ref
+                                        .read(preferencesProvider.notifier)
+                                        .update(
+                                          prefs.copyWith(
+                                            dashboardCardOrder: order,
+                                          ),
+                                        );
+                                  },
+                          ),
+                          Expanded(
+                            child: SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              value: visible,
+                              onChanged: (on) {
+                                final hidden = [...prefs.hiddenDashboardCards];
+                                if (on) {
+                                  hidden.remove(cardId);
+                                } else if (!hidden.contains(cardId)) {
+                                  hidden.add(cardId);
+                                }
+                                ref
+                                    .read(preferencesProvider.notifier)
+                                    .update(
+                                      prefs.copyWith(
+                                        hiddenDashboardCards: hidden,
+                                      ),
+                                    );
+                              },
+                              title: Text(label),
+                            ),
+                          ),
+                        ],
+                      );
                     },
-                    title: Text(cardId.replaceAll('_', ' ').toUpperCase()),
                   ),
               ],
             ),
@@ -390,8 +452,55 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                     'Android supports local scheduled reminders; web/PWA shows in-app notices while open (never closed-browser offline alarms).',
                   ),
                 ),
-                Text(
-                  'Quiet Hours: ${prefs.quietHoursStart}:00 – ${prefs.quietHoursEnd}:00',
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<int>(
+                        initialValue: prefs.quietHoursStart,
+                        decoration: const InputDecoration(
+                          labelText: 'Quiet Start',
+                        ),
+                        items: [
+                          for (int h = 0; h < 24; h++)
+                            DropdownMenuItem(
+                              value: h,
+                              child: Text('${h.toString().padLeft(2, '0')}:00'),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) {
+                            ref
+                                .read(preferencesProvider.notifier)
+                                .update(prefs.copyWith(quietHoursStart: v));
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: DropdownButtonFormField<int>(
+                        initialValue: prefs.quietHoursEnd,
+                        decoration: const InputDecoration(
+                          labelText: 'Quiet End',
+                        ),
+                        items: [
+                          for (int h = 0; h < 24; h++)
+                            DropdownMenuItem(
+                              value: h,
+                              child: Text('${h.toString().padLeft(2, '0')}:00'),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) {
+                            ref
+                                .read(preferencesProvider.notifier)
+                                .update(prefs.copyWith(quietHoursEnd: v));
+                          }
+                        },
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -481,21 +590,49 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     }
   }
 
+  Future<void> _copyBackupJson() async {
+    final json = await ref
+        .read(syncServiceProvider)
+        .exportBackupJson(passphrase: _passCtrl.text);
+    await Clipboard.setData(ClipboardData(text: json));
+    if (mounted) {
+      setState(
+        () => _status = 'Backup copied to clipboard (${json.length} chars).',
+      );
+    }
+  }
+
   Future<void> _applyRestore() async {
     final p = _preview;
     if (p == null) return;
+    final confirm = await showConfirmDeleteDialog(
+      context,
+      title: 'Apply Backup Restore?',
+      message:
+          'This replaces current local records with the backup from ${p.exportedAt}.',
+      confirmLabel: 'Restore Now',
+      accent: AppColors.amber,
+    );
+    if (!confirm || !mounted) return;
     await ref.read(syncServiceProvider).applyValidatedBackup(p);
     await Future.wait([
+      ref.read(preferencesProvider.notifier).load(),
       ref.read(tasksProvider.notifier).load(),
+      ref.read(taskHistoryProvider.notifier).load(),
       ref.read(subjectsProvider.notifier).load(),
+      ref.read(semestersProvider.notifier).load(),
       ref.read(schedulesProvider.notifier).load(),
+      ref.read(announcementsProvider.notifier).load(),
       ref.read(transactionsProvider.notifier).load(),
       ref.read(savingsGoalsProvider.notifier).load(),
+      ref.read(quickNotesProvider.notifier).load(),
+      ref.read(flashcardsProvider.notifier).load(),
+      ref.read(gradesProvider.notifier).load(),
     ]);
     if (mounted) {
       setState(() {
         _preview = null;
-        _status = 'Restored backup successfully!';
+        _status = 'Restored backup successfully across all modules!';
       });
     }
   }
@@ -529,11 +666,17 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
+                  runSpacing: 8,
                   children: [
                     FilledButton.icon(
                       onPressed: _exportBackup,
                       icon: const Icon(Icons.download_rounded),
                       label: const Text('Export Backup'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _copyBackupJson,
+                      icon: const Icon(Icons.copy_rounded),
+                      label: const Text('Copy JSON'),
                     ),
                     OutlinedButton.icon(
                       onPressed: _pickAndPreview,
@@ -565,9 +708,19 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                     'Records: ${p.countsByStore.entries.where((e) => e.value > 0).map((e) => '${e.key}: ${e.value}').join(', ')}',
                   ),
                   const SizedBox(height: 10),
-                  FilledButton(
-                    onPressed: _applyRestore,
-                    child: const Text('Confirm & Apply Restore'),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _applyRestore,
+                        icon: const Icon(Icons.restore_rounded),
+                        label: const Text('Confirm & Apply Restore'),
+                      ),
+                      TextButton(
+                        onPressed: () => setState(() => _preview = null),
+                        child: const Text('Cancel Preview'),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -640,7 +793,7 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
                 const SizedBox(height: 6),
                 Text('Pending outbox mutations: $_outboxCount'),
                 const Text(
-                  'Cloud Usage Protection (#107): 5 MB attachment ceiling · Zero automatic paid upgrades.',
+                  'Cloud Usage Protection: 5 MB attachment ceiling · Zero automatic paid upgrades.',
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -649,6 +802,12 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
                       .read(preferencesProvider.notifier)
                       .update(prefs.copyWith(cloudSyncConsent: v)),
                   title: const Text('Explicit Cloud Sync Consent'),
+                ),
+                const SizedBox(height: 6),
+                OutlinedButton.icon(
+                  onPressed: _refresh,
+                  icon: const Icon(Icons.sync_rounded),
+                  label: const Text('Check Connection & Outbox'),
                 ),
               ],
             ),
@@ -781,7 +940,7 @@ class _HelpCenterScreenState extends State<HelpCenterScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Send Feedback (#129 — Consent-Based, No Auto Logs)',
+                  'Send Feedback (Consent-Based, No Auto Logs)',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 8),
@@ -793,18 +952,49 @@ class _HelpCenterScreenState extends State<HelpCenterScreen> {
                   ),
                 ),
                 const SizedBox(height: 8),
-                FilledButton(
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: _feedbackCtrl.text));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Feedback copied to clipboard (zero hidden telemetry sent).',
-                        ),
-                      ),
-                    );
-                  },
-                  child: const Text('Copy Feedback Text'),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      icon: const Icon(Icons.copy_rounded),
+                      onPressed: () {
+                        final msg = _feedbackCtrl.text.trim();
+                        if (msg.isEmpty) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Write feedback first before copying.'),
+                            ),
+                          );
+                          return;
+                        }
+                        Clipboard.setData(ClipboardData(text: msg));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Feedback copied to clipboard (zero hidden telemetry sent).',
+                            ),
+                          ),
+                        );
+                      },
+                      label: const Text('Copy Feedback Text'),
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.share_rounded),
+                      onPressed: () {
+                        final msg = _feedbackCtrl.text.trim();
+                        if (msg.isEmpty) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Write feedback first before sharing.'),
+                            ),
+                          );
+                          return;
+                        }
+                        Share.share(msg, subject: 'DeadlineSnap Feedback');
+                      },
+                      label: const Text('Share'),
+                    ),
+                  ],
                 ),
               ],
             ),

@@ -1,7 +1,9 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/widgets/glass_card.dart';
+import '../../data/repositories/app_repositories.dart';
 
 /// Hub tile helper for cleanly grouping modules inside each of the 5 tabs.
 class HubMenuTile {
@@ -20,7 +22,7 @@ class HubMenuTile {
   final String route;
 }
 
-class TabHubGrid extends StatelessWidget {
+class TabHubGrid extends ConsumerWidget {
   const TabHubGrid({
     super.key,
     required this.title,
@@ -33,9 +35,10 @@ class TabHubGrid extends StatelessWidget {
   final Widget? header;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final width = MediaQuery.sizeOf(context).width;
     final crossAxisCount = width >= 960 ? 3 : (width >= 600 ? 2 : 1);
+    final animate = !ref.watch(preferencesProvider).performanceMode;
 
     return Scaffold(
       appBar: AppBar(title: Text(title)),
@@ -50,13 +53,14 @@ class TabHubGrid extends StatelessWidget {
               crossAxisCount: crossAxisCount,
               crossAxisSpacing: 12,
               mainAxisSpacing: 12,
-              mainAxisExtent: 92,
+              mainAxisExtent: width < 380 ? 102 : 96,
             ),
             itemCount: tiles.length,
             itemBuilder: (context, i) {
               final tile = tiles[i];
               return AnimatedReveal(
                 index: i.clamp(0, 6),
+                enabled: animate,
                 child: GlassCard(
                   onTap: () => context.push(tile.route),
                   borderColor: tile.color.withValues(alpha: 0.30),

@@ -1,8 +1,11 @@
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/config/app_config.dart';
@@ -55,7 +58,13 @@ class _LearningLibraryScreenState extends ConsumerState<LearningLibraryScreen> {
     });
   }
 
-  Future<void> _deleteReviewer(String id) async {
+  Future<void> _deleteReviewer(String id, String title) async {
+    final ok = await showConfirmDeleteDialog(
+      context,
+      title: 'Delete Reviewer?',
+      message: 'Remove "$title" from Learning Library?',
+    );
+    if (!ok) return;
     await ref
         .read(appDatabaseProvider)
         .deleteRecord(StorageStores.reviewers, id);
@@ -209,7 +218,7 @@ class _LearningLibraryScreenState extends ConsumerState<LearningLibraryScreen> {
                                 icon: const Icon(Icons.delete_outline_rounded),
                                 onPressed: id.isEmpty
                                     ? null
-                                    : () => _deleteReviewer(id),
+                                    : () => _deleteReviewer(id, title),
                               ),
                             ],
                           ),
@@ -238,8 +247,19 @@ class _LearningLibraryScreenState extends ConsumerState<LearningLibraryScreen> {
                 ),
                 const SizedBox(height: 8),
                 if (exams.isEmpty)
-                  const Text(
-                    'Add exam blocks in SmartCalendar (type: Exam) to build daily review plans.',
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Add exam blocks in SmartCalendar (type: Exam) to build daily review plans.',
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed: () => context.push('/academic/schedule'),
+                        icon: const Icon(Icons.calendar_month_rounded),
+                        label: const Text('Open SmartCalendar'),
+                      ),
+                    ],
                   )
                 else
                   for (final ex in exams)
@@ -305,6 +325,7 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
+      _allQuestions = List<Map<String, dynamic>>.from(_questions);
       final fcs = (saved['flashcards'] as List?) ?? const [];
       _flashcards = fcs
           .whereType<Map>()
@@ -349,6 +370,7 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
   List<String> _summaryPoints = [];
   List<Map<String, String>> _flashcards = [];
   List<Map<String, dynamic>> _questions = [];
+  List<Map<String, dynamic>> _allQuestions = [];
   String _groundingLabel = '';
   String _progressLabel = '';
   bool _generating = false;
@@ -568,6 +590,85 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
     });
   }
 
+  void _retryAllQuestions() {
+    if (_allQuestions.isEmpty) return;
+    setState(() {
+      _questions = List<Map<String, dynamic>>.from(_allQuestions);
+      _resetQuizState();
+    });
+  }
+
+  String _buildPrintableSummaryText() {
+    final buf = StringBuffer();
+    final title = _titleCtrl.text.trim().isEmpty
+        ? 'Study Reviewer'
+        : _titleCtrl.text.trim();
+    buf.writeln(title);
+    buf.writeln('=' * title.length);
+    if (_summaryPoints.isNotEmpty) {
+      buf.writeln('\nKEY POINTS:');
+      for (final p in _summaryPoints) {
+        buf.writeln('• $p');
+      }
+    }
+    if (_questions.isNotEmpty) {
+      buf.writeln('\nQUIZ ITEMS (${_questions.length}):');
+      for (int i = 0; i < _questions.length; i++) {
+        final q = _questions[i];
+        buf.writeln('${i + 1}. ${q['prompt'] ?? ''}');
+        final opts = (q['options'] as List?) ?? const [];
+        for (int oi = 0; oi < opts.length; oi++) {
+          buf.writeln('   ${String.fromCharCode(65 + oi)}) ${opts[oi]}');
+        }
+        buf.writeln('   Answer: ${q['answer'] ?? ''}');
+      }
+    }
+    return buf.toString();
+  }
+
+  Future<void> _exportReviewerPdf() async {
+    if (_summaryPoints.isEmpty && _questions.isEmpty) return;
+    final doc = pw.Document();
+    final title = _titleCtrl.text.trim().isEmpty
+        ? 'Study Reviewer'
+        : _titleCtrl.text.trim();
+    doc.addPage(
+      pw.MultiPage(
+        build: (_) => [
+          pw.Text(
+            title,
+            style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold),
+          ),
+          pw.SizedBox(height: 10),
+          if (_summaryPoints.isNotEmpty) ...[
+            pw.Text(
+              'Key Points',
+              style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold),
+            ),
+            for (final p in _summaryPoints) pw.Bullet(text: p),
+            pw.SizedBox(height: 10),
+          ],
+          if (_questions.isNotEmpty) ...[
+            pw.Text(
+              'Practice Quiz (${_questions.length})',
+              style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold),
+            ),
+            for (int i = 0; i < _questions.length; i++) ...[
+              pw.SizedBox(height: 6),
+              pw.Text('${i + 1}. ${_questions[i]['prompt'] ?? ''}'),
+              pw.Text('Answer: ${_questions[i]['answer'] ?? ''}'),
+            ],
+          ],
+        ],
+      ),
+    );
+    final bytes = await doc.save();
+    await Printing.layoutPdf(
+      name: '${title.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')}.pdf',
+      onLayout: (_) async => bytes,
+    );
+  }
+
   Future<void> _generateExtractiveReviewer() async {
     final text = _sourceCtrl.text.trim();
     if (text.isEmpty) {
@@ -686,6 +787,7 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
       _summaryPoints = collectedPoints;
       _flashcards = collectedCards;
       _questions = _outputMode == 'reviewer_only' ? [] : collectedQuestions;
+      _allQuestions = List<Map<String, dynamic>>.from(_questions);
       _groundingLabel = finalLabel;
       if (hasResults) {
         _setupExpanded = false;
@@ -794,7 +896,16 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
     final hasMissed = allGraded && correctTotal < _questions.length;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Reviewer Maker & Quiz')),
+      appBar: AppBar(
+        title: const Text('Reviewer Maker & Quiz'),
+        actions: [
+          IconButton(
+            tooltip: 'Saved Reviewers Library',
+            onPressed: () => context.push('/academic/learning'),
+            icon: const Icon(Icons.auto_stories_rounded),
+          ),
+        ],
+      ),
       body: ListView(
         controller: _scrollCtrl,
         padding: const EdgeInsets.all(16),
@@ -928,7 +1039,8 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                         ),
                       if (_sourceCtrl.text.isNotEmpty ||
                           _importedFileLabel != null)
-                        TextButton(
+                        TextButton.icon(
+                          icon: const Icon(Icons.clear_rounded, size: 16),
                           onPressed: _generating
                               ? null
                               : () => setState(() {
@@ -936,7 +1048,7 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                                   _importedFileLabel = null;
                                   _setupExpanded = true;
                                 }),
-                          child: const Text('Clear'),
+                          label: const Text('Clear'),
                         ),
                       if (_importedFileLabel != null)
                         Chip(
@@ -1212,16 +1324,39 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                         ),
                       ),
                       if (_generating)
-                        TextButton(
+                        TextButton.icon(
+                          icon: const Icon(Icons.cancel_outlined, size: 16),
                           onPressed: () => _cancelToken?.cancel(),
-                          child: const Text('Cancel'),
+                          label: const Text('Cancel'),
                         ),
-                      if (_summaryPoints.isNotEmpty || _questions.isNotEmpty)
+                      if (_summaryPoints.isNotEmpty || _questions.isNotEmpty) ...[
                         OutlinedButton.icon(
                           onPressed: _saveReviewer,
                           icon: const Icon(Icons.save_rounded),
                           label: const Text('Save Locally'),
                         ),
+                        OutlinedButton.icon(
+                          onPressed: _exportReviewerPdf,
+                          icon: const Icon(Icons.picture_as_pdf_rounded),
+                          label: const Text('Export PDF'),
+                        ),
+                        IconButton(
+                          tooltip: 'Copy reviewer & quiz text',
+                          icon: const Icon(Icons.copy_rounded),
+                          onPressed: () {
+                            Clipboard.setData(
+                              ClipboardData(
+                                text: _buildPrintableSummaryText(),
+                              ),
+                            );
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Copied reviewer & quiz text.'),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
                       if (_flashcards.isNotEmpty)
                         OutlinedButton.icon(
                           onPressed: _saveFlashcardsToDeck,
@@ -1362,13 +1497,24 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                             icon: const Icon(Icons.refresh_rounded),
                             label: const Text('Retry Missed Only'),
                           ),
-                        OutlinedButton(
+                        if (_allQuestions.length > _questions.length)
+                          OutlinedButton.icon(
+                            onPressed: _retryAllQuestions,
+                            icon: const Icon(Icons.replay_rounded),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: const BorderSide(color: Colors.white38),
+                            ),
+                            label: Text('Retry All (${_allQuestions.length})'),
+                          ),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.restart_alt_rounded, size: 18),
                           onPressed: () => setState(_resetQuizState),
                           style: OutlinedButton.styleFrom(
                             foregroundColor: Colors.white,
                             side: const BorderSide(color: Colors.white38),
                           ),
-                          child: const Text('Reset Answers'),
+                          label: const Text('Reset Answers'),
                         ),
                       ],
                     ),
@@ -1522,9 +1668,10 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                         icon: const Icon(Icons.check_rounded, size: 18),
                         label: const Text('Check Answer'),
                       ),
-                      TextButton(
+                      TextButton.icon(
+                        icon: const Icon(Icons.visibility_rounded, size: 18),
                         onPressed: () => _revealTypedQuestion(index),
-                        child: const Text('Reveal Answer'),
+                        label: const Text('Reveal Answer'),
                       ),
                     ],
                   ),
@@ -1665,6 +1812,7 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
   String _selectedDeck = 'All';
   bool _cramMode = false;
   int _cramIndex = 0;
+  String _search = '';
 
   Future<void> _addOrEditCard({FlashcardModel? existing}) async {
     final deckCtrl = TextEditingController(
@@ -1737,6 +1885,11 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
             onPressed: () {
               if (frontCtrl.text.trim().isEmpty ||
                   backCtrl.text.trim().isEmpty) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  const SnackBar(
+                    content: Text('Enter both Front and Back text.'),
+                  ),
+                );
                 return;
               }
               Navigator.of(ctx).pop(true);
@@ -1772,9 +1925,20 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
     final allCards = ref.watch(flashcardsProvider);
     final decks = ['All', ...{for (final c in allCards) c.deckTitle}];
     final activeDeck = decks.contains(_selectedDeck) ? _selectedDeck : 'All';
-    final cards = activeDeck == 'All'
+    final deckFiltered = activeDeck == 'All'
         ? allCards
         : allCards.where((c) => c.deckTitle == activeDeck).toList();
+    final q = _search.trim().toLowerCase();
+    final cards = q.isEmpty
+        ? deckFiltered
+        : deckFiltered
+              .where(
+                (c) =>
+                    c.front.toLowerCase().contains(q) ||
+                    c.back.toLowerCase().contains(q) ||
+                    c.deckTitle.toLowerCase().contains(q),
+              )
+              .toList();
     final now = DateTime.now().toUtc();
     final due = cards.where((c) => !c.nextReviewAt.isAfter(now)).toList();
     final mastered = cards.where((c) => c.intervalDays >= 6).length;
@@ -1848,6 +2012,16 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
               ],
             ),
           ),
+          if (allCards.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            TextField(
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search_rounded),
+                hintText: 'Search cards or decks...',
+              ),
+              onChanged: (v) => setState(() => _search = v),
+            ),
+          ],
           const SizedBox(height: 12),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
@@ -1952,12 +2126,13 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
                       runSpacing: 8,
                       children: [
                         for (final q in [
-                          (0, 'Again'),
-                          (3, 'Hard'),
-                          (4, 'Good'),
-                          (5, 'Easy'),
+                          (0, 'Again', Icons.replay_rounded),
+                          (3, 'Hard', Icons.bolt_rounded),
+                          (4, 'Good', Icons.thumb_up_outlined),
+                          (5, 'Easy', Icons.verified_rounded),
                         ])
-                          FilledButton.tonal(
+                          FilledButton.tonalIcon(
+                            icon: Icon(q.$3, size: 16),
                             onPressed: () async {
                               final next = Sm2FlashcardEngine.review(
                                 current!,
@@ -1973,7 +2148,7 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
                                 }
                               });
                             },
-                            child: Text(q.$2),
+                            label: Text(q.$2),
                           ),
                         if (_cramMode && cards.length > 1)
                           OutlinedButton.icon(
@@ -1995,6 +2170,7 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: GlassCard(
+                onTap: () => _addOrEditCard(existing: c),
                 child: ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(
@@ -2016,8 +2192,18 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
                       IconButton(
                         tooltip: 'Delete flashcard',
                         icon: const Icon(Icons.delete_outline_rounded),
-                        onPressed: () =>
-                            ref.read(flashcardsProvider.notifier).remove(c.id),
+                        onPressed: () async {
+                          final ok = await showConfirmDeleteDialog(
+                            context,
+                            title: 'Delete Flashcard?',
+                            message: 'Remove "${c.front}"?',
+                          );
+                          if (ok) {
+                            await ref
+                                .read(flashcardsProvider.notifier)
+                                .remove(c.id);
+                          }
+                        },
                       ),
                     ],
                   ),
@@ -2146,6 +2332,13 @@ class _GradesScreenState extends ConsumerState<GradesScreen> {
                     w == null ||
                     w <= 0 ||
                     w > 100) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Enter a component name and weight between 1 and 100.',
+                      ),
+                    ),
+                  );
                   return;
                 }
                 Navigator.of(ctx).pop(true);
@@ -2335,17 +2528,37 @@ class _GradesScreenState extends ConsumerState<GradesScreen> {
                 Text(
                   required == null
                       ? 'All 100% of weights are already graded.'
-                      : 'Formula: (${_targetFinal.toStringAsFixed(1)} - ${summary.earnedWeightedPoints.toStringAsFixed(2)}) / ${(100 - summary.scoredWeightPercent).toStringAsFixed(1)}% = ${required.toStringAsFixed(2)}% needed on remaining work.',
-                  style: Theme.of(context).textTheme.bodySmall,
+                      : 'Formula: (${_targetFinal.toStringAsFixed(1)} - ${summary.earnedWeightedPoints.toStringAsFixed(2)}) / ${(100 - summary.scoredWeightPercent).toStringAsFixed(1)}% = ${required.toStringAsFixed(2)}% needed on remaining work.${required > 100 ? " (Target >100% — adjust target or ungraded weights.)" : ""}',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: required != null && required > 100
+                        ? AppColors.coral
+                        : null,
+                  ),
                 ),
               ],
             ),
           ),
           const SizedBox(height: 12),
+          if (items.isEmpty)
+            GlassCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('No grade components in this view yet.'),
+                  const SizedBox(height: 8),
+                  FilledButton.tonalIcon(
+                    onPressed: () => _addOrEditComponent(),
+                    icon: const Icon(Icons.add_rounded),
+                    label: const Text('Add Component'),
+                  ),
+                ],
+              ),
+            ),
           for (final g in items)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: GlassCard(
+                onTap: () => _addOrEditComponent(existing: g),
                 child: ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(
@@ -2358,7 +2571,7 @@ class _GradesScreenState extends ConsumerState<GradesScreen> {
                   ),
                   title: Text(g.name),
                   subtitle: Text(
-                    'Weight: ${g.weightPercent.toStringAsFixed(1)}% · Score: ${g.scorePercent?.toStringAsFixed(1) ?? "Pending"}%',
+                    'Weight: ${g.weightPercent.toStringAsFixed(1)}% · Score: ${g.scorePercent != null ? "${g.scorePercent!.toStringAsFixed(1)}%" : "Pending"}',
                   ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -2371,8 +2584,16 @@ class _GradesScreenState extends ConsumerState<GradesScreen> {
                       IconButton(
                         tooltip: 'Remove grade item',
                         icon: const Icon(Icons.delete_outline_rounded),
-                        onPressed: () =>
-                            ref.read(gradesProvider.notifier).remove(g.id),
+                        onPressed: () async {
+                          final ok = await showConfirmDeleteDialog(
+                            context,
+                            title: 'Delete Grade Component?',
+                            message: 'Remove "${g.name}"?',
+                          );
+                          if (ok) {
+                            await ref.read(gradesProvider.notifier).remove(g.id);
+                          }
+                        },
                       ),
                     ],
                   ),

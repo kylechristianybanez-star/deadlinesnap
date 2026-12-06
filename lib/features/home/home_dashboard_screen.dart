@@ -219,9 +219,33 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
             if (activeTasks.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text(
-                  strings.t('no_tasks_yet'),
-                  style: Theme.of(context).textTheme.bodySmall,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      strings.t('no_tasks_yet'),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        FilledButton.tonalIcon(
+                          onPressed: () => context.push('/academic/tasks'),
+                          icon: const Icon(Icons.add_task_rounded, size: 16),
+                          label: const Text('Add Task'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => context.push('/snap/announcement'),
+                          icon: const Icon(
+                            Icons.document_scanner_rounded,
+                            size: 16,
+                          ),
+                          label: const Text('Scan Notice'),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               )
             else
@@ -361,6 +385,7 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
                         label: 'Tasks',
                         value: '${activeTasks.length} due',
                         color: AppColors.cyan,
+                        onTap: () => context.push('/academic/tasks'),
                       ),
                       _HeroMetricPill(
                         label: 'Cash',
@@ -368,6 +393,7 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
                           totalIncomeCentavos - totalExpenseCentavos,
                         ),
                         color: AppColors.emerald,
+                        onTap: () => context.push('/finance/reports'),
                       ),
                       _HeroMetricPill(
                         label: 'Saved',
@@ -375,6 +401,7 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
                           totalSavedCentavos,
                         ),
                         color: AppColors.amber,
+                        onTap: () => context.push('/finance/savings'),
                       ),
                     ],
                   ),
@@ -439,37 +466,43 @@ class _HeroMetricPill extends StatelessWidget {
     required this.label,
     required this.value,
     required this.color,
+    this.onTap,
   });
 
   final String label;
   final String value;
   final Color color;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: Colors.black26,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: 0.45)),
-      ),
-      child: RichText(
-        text: TextSpan(
-          children: [
-            TextSpan(
-              text: '$label: ',
-              style: const TextStyle(color: Colors.white70, fontSize: 12),
-            ),
-            TextSpan(
-              text: value,
-              style: TextStyle(
-                color: color,
-                fontWeight: FontWeight.w700,
-                fontSize: 12,
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: Colors.black26,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withValues(alpha: 0.45)),
+        ),
+        child: RichText(
+          text: TextSpan(
+            children: [
+              TextSpan(
+                text: '$label: ',
+                style: const TextStyle(color: Colors.white70, fontSize: 12),
               ),
-            ),
-          ],
+              TextSpan(
+                text: value,
+                style: TextStyle(
+                  color: color,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -630,7 +663,7 @@ class _ToolsHubSheetState extends State<_ToolsHubSheet> {
                     ),
                     onTap: () {
                       Navigator.of(context).pop();
-                      context.go(f.route);
+                      context.push(f.route);
                     },
                   );
                 },

@@ -96,7 +96,15 @@ class _AnimatedSplashScreenState extends ConsumerState<AnimatedSplashScreen>
                 ),
                 const SizedBox(height: 20),
                 TextButton(
-                  onPressed: () => context.go('/'),
+                  onPressed: () async {
+                    final prefs = ref.read(preferencesProvider);
+                    if (!prefs.onboardingCompleted) {
+                      await ref
+                          .read(preferencesProvider.notifier)
+                          .update(prefs.copyWith(onboardingCompleted: true));
+                    }
+                    if (context.mounted) context.go('/');
+                  },
                   child: const Text('Skip to Dashboard'),
                 ),
               ],
@@ -228,20 +236,33 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Row(
-                    children: List.generate(
-                      _slides.length,
-                      (i) => Container(
-                        width: i == _index ? 22 : 8,
-                        height: 8,
-                        margin: const EdgeInsets.only(right: 6),
-                        decoration: BoxDecoration(
-                          color: i == _index
-                              ? AppColors.cyan
-                              : AppColors.slateMuted.withValues(alpha: 0.4),
-                          borderRadius: BorderRadius.circular(8),
+                    children: [
+                      if (_index > 0) ...[
+                        TextButton.icon(
+                          onPressed: () => _pageController.previousPage(
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOut,
+                          ),
+                          icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                          label: const Text('Back'),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      ...List.generate(
+                        _slides.length,
+                        (i) => Container(
+                          width: i == _index ? 22 : 8,
+                          height: 8,
+                          margin: const EdgeInsets.only(right: 6),
+                          decoration: BoxDecoration(
+                            color: i == _index
+                                ? AppColors.cyan
+                                : AppColors.slateMuted.withValues(alpha: 0.4),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ),
                   FilledButton(
                     onPressed: () {
@@ -302,12 +323,11 @@ class _StartupSupportNoticeDialogState
     );
 
     return AlertDialog(
-      title: Row(
-        children: [
-          const Icon(Icons.verified_user_outlined, color: AppColors.emerald),
-          const SizedBox(width: 10),
-          Expanded(child: Text(strings.t('welcome_free_title'))),
-        ],
+      titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+      title: FuturisticDialogHeader(
+        icon: Icons.verified_user_outlined,
+        title: strings.t('welcome_free_title'),
+        accent: AppColors.emerald,
       ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -326,9 +346,17 @@ class _StartupSupportNoticeDialogState
       ),
       actions: [
         TextButton(
-          onPressed: () {
-            Navigator.of(context).pop();
-            context.push('/profile/support');
+          onPressed: () async {
+            if (_dontShowAgain) {
+              final p = ref.read(preferencesProvider);
+              await ref
+                  .read(preferencesProvider.notifier)
+                  .update(p.copyWith(dontShowStartupSupportNotice: true));
+            }
+            if (context.mounted) {
+              Navigator.of(context).pop();
+              context.push('/profile/support');
+            }
           },
           child: const Text('Support Info (Adults)'),
         ),

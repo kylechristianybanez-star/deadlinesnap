@@ -39,11 +39,10 @@ Future<bool> showConfirmedTransactionDialog({
   final notesCtrl = TextEditingController(
     text: existing?.notes ?? initialNotes ?? '',
   );
-  TransactionType type =
-      (effType == TransactionType.savingsTransferIn ||
-          effType == TransactionType.savingsTransferOut)
-      ? TransactionType.expense
-      : effType;
+  final bool isSavingsTransfer =
+      effType == TransactionType.savingsTransferIn ||
+      effType == TransactionType.savingsTransferOut;
+  TransactionType type = effType;
   String category =
       existing?.category ??
       initialCategory ??
@@ -87,21 +86,55 @@ Future<bool> showConfirmedTransactionDialog({
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                SegmentedButton<TransactionType>(
-                  segments: const [
-                    ButtonSegment(
-                      value: TransactionType.expense,
-                      label: Text('Expense'),
-                      icon: Icon(Icons.north_east_rounded, size: 16),
+                if (!isSavingsTransfer)
+                  SegmentedButton<TransactionType>(
+                    segments: const [
+                      ButtonSegment(
+                        value: TransactionType.expense,
+                        label: Text('Expense'),
+                        icon: Icon(Icons.north_east_rounded, size: 16),
+                      ),
+                      ButtonSegment(
+                        value: TransactionType.income,
+                        label: Text('Income'),
+                        icon: Icon(Icons.south_west_rounded, size: 16),
+                      ),
+                    ],
+                    selected: {type},
+                    onSelectionChanged: (s) => setS(() => type = s.first),
+                  )
+                else
+                  Chip(
+                    avatar: const Icon(Icons.savings_rounded, size: 16),
+                    label: Text(
+                      effType == TransactionType.savingsTransferIn
+                          ? 'Savings Deposit Transfer'
+                          : 'Savings Withdrawal Transfer',
                     ),
-                    ButtonSegment(
-                      value: TransactionType.income,
-                      label: Text('Income'),
-                      icon: Icon(Icons.south_west_rounded, size: 16),
-                    ),
-                  ],
-                  selected: {type},
-                  onSelectionChanged: (s) => setS(() => type = s.first),
+                  ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.event_rounded, size: 16),
+                  onPressed: () async {
+                    final picked = await showDatePicker(
+                      context: ctx,
+                      initialDate: occurredAt,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime(2035),
+                    );
+                    if (picked != null) {
+                      setS(
+                        () => occurredAt = DateTime(
+                          picked.year,
+                          picked.month,
+                          picked.day,
+                          occurredAt.hour,
+                          occurredAt.minute,
+                        ),
+                      );
+                    }
+                  },
+                  label: Text('Date: ${AppStrings.formatDate(occurredAt)}'),
                 ),
                 const SizedBox(height: 10),
                 TextField(
@@ -236,7 +269,12 @@ Future<bool> showConfirmedTransactionDialog({
     final proceed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Possible Duplicate Detected'),
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        title: const FuturisticDialogHeader(
+          icon: Icons.warning_amber_rounded,
+          title: 'Possible Duplicate Detected',
+          accent: AppColors.amber,
+        ),
         content: Text(
           'Found ${dupes.length} record(s) today with ${parsed.format()} in "$category". Save anyway?',
         ),
@@ -313,6 +351,16 @@ class _FinanceReportsScreenState extends ConsumerState<FinanceReportsScreen> {
       appBar: AppBar(
         title: const Text('Ledger & Financial Reports'),
         actions: [
+          IconButton(
+            tooltip: 'Receipt Vault',
+            onPressed: () => context.push('/finance/receipts'),
+            icon: const Icon(Icons.receipt_long_rounded),
+          ),
+          IconButton(
+            tooltip: 'No-Spend Calendar',
+            onPressed: () => context.push('/finance/nospend'),
+            icon: const Icon(Icons.event_available_rounded),
+          ),
           IconButton(
             tooltip: 'Export Formula-Safe CSV',
             onPressed: () async {
@@ -687,25 +735,30 @@ class _FinanceReportsScreenState extends ConsumerState<FinanceReportsScreen> {
                 ),
               ),
               Container(
+                constraints: const BoxConstraints(maxWidth: 110),
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
+                  horizontal: 8,
                   vertical: 5,
                 ),
                 decoration: BoxDecoration(
                   color: accent.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: Text(
-                  '$sign${t.money.format()}',
-                  style: TextStyle(
-                    color: accent,
-                    fontWeight: FontWeight.w700,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    '$sign${t.money.format()}',
+                    style: TextStyle(
+                      color: accent,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
               ),
               IconButton(
+                visualDensity: VisualDensity.compact,
                 tooltip: 'Edit record',
-                icon: const Icon(Icons.edit_rounded),
+                icon: const Icon(Icons.edit_rounded, size: 19),
                 onPressed: () => showConfirmedTransactionDialog(
                   context: context,
                   ref: ref,
@@ -713,10 +766,19 @@ class _FinanceReportsScreenState extends ConsumerState<FinanceReportsScreen> {
                 ),
               ),
               IconButton(
+                visualDensity: VisualDensity.compact,
                 tooltip: 'Delete record',
-                icon: const Icon(Icons.delete_outline_rounded),
-                onPressed: () =>
-                    ref.read(transactionsProvider.notifier).remove(t.id),
+                icon: const Icon(Icons.delete_outline_rounded, size: 19),
+                onPressed: () async {
+                  final ok = await showConfirmDeleteDialog(
+                    context,
+                    title: 'Delete Transaction?',
+                    message: 'Remove "${t.title}" (${t.money.format()})?',
+                  );
+                  if (ok) {
+                    await ref.read(transactionsProvider.notifier).remove(t.id);
+                  }
+                },
               ),
             ],
           ),
@@ -784,27 +846,38 @@ class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Configure Allowance & Alert'),
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        title: const FuturisticDialogHeader(
+          icon: Icons.pie_chart_rounded,
+          title: 'Configure Allowance & Alert',
+          subtitle: 'Tracked strictly over your selected period',
+          accent: AppColors.violet,
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
               controller: amtCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Allowance (PHP)'),
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Allowance (PHP) *',
+                prefixText: '₱ ',
+              ),
             ),
             const SizedBox(height: 8),
             TextField(
               controller: daysCtrl,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Period Days'),
+              decoration: const InputDecoration(labelText: 'Period Days (1–90)'),
             ),
             const SizedBox(height: 8),
             TextField(
               controller: threshCtrl,
               keyboardType: TextInputType.number,
               decoration: const InputDecoration(
-                labelText: 'Alert Threshold (%)',
+                labelText: 'Alert Threshold (10–100%)',
               ),
             ),
           ],
@@ -814,9 +887,21 @@ class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
             onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('Cancel'),
           ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Save'),
+          FilledButton.icon(
+            icon: const Icon(Icons.check_rounded),
+            onPressed: () {
+              final m = Money.tryParse(amtCtrl.text);
+              if (m == null || m.centavos <= 0) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  const SnackBar(
+                    content: Text('Enter a positive PHP allowance amount.'),
+                  ),
+                );
+                return;
+              }
+              Navigator.of(ctx).pop(true);
+            },
+            label: const Text('Save'),
           ),
         ],
       ),
@@ -840,7 +925,16 @@ class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
   @override
   Widget build(BuildContext context) {
     final txs = ref.watch(transactionsProvider);
-    final summary = LedgerAnalyticsEngine.summarize(txs);
+    final now = DateTime.now();
+    final cutoff = DateTime(
+      now.year,
+      now.month,
+      now.day,
+    ).subtract(Duration(days: _periodDays - 1));
+    final periodTxs = txs
+        .where((t) => !t.occurredAt.toLocal().isBefore(cutoff))
+        .toList();
+    final summary = LedgerAnalyticsEngine.summarize(periodTxs);
     final remaining = _allowanceCentavos - summary.expenseCentavos;
     final usedPct = _allowanceCentavos <= 0
         ? 0.0
@@ -998,60 +1092,147 @@ class _SchoolPayAndRecurringScreenState
     if (mounted) setState(() => _recurring = rows);
   }
 
-  Future<void> _addRecurring() async {
-    final titleCtrl = TextEditingController();
-    final amtCtrl = TextEditingController();
+  Future<void> _addOrEditRecurring([Map<String, dynamic>? existing]) async {
+    final titleCtrl = TextEditingController(
+      text: existing?['title'] as String? ?? '',
+    );
+    final amtCtrl = TextEditingController(
+      text: existing != null
+          ? (((existing['amountCentavos'] as num).toInt()) / 100)
+                .toStringAsFixed(2)
+          : '',
+    );
+    String category = (existing?['category'] as String?) ?? 'Utilities';
+    String method = (existing?['paymentMethod'] as String?) ?? 'Cash';
+
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('New Recurring Expense'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: titleCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Title',
-                hintText: 'e.g., Weekly Load / Dorm Wi-Fi',
-              ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          title: FuturisticDialogHeader(
+            icon: Icons.repeat_rounded,
+            title: existing == null
+                ? 'New Recurring Expense'
+                : 'Edit Recurring Expense',
+            accent: AppColors.coral,
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Title *',
+                    hintText: 'e.g., Weekly Load / Dorm Wi-Fi',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: amtCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Amount (PHP) *',
+                    prefixText: '₱ ',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: category,
+                  decoration: const InputDecoration(labelText: 'Category'),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'Utilities',
+                      child: Text('Utilities'),
+                    ),
+                    DropdownMenuItem(value: 'School', child: Text('School')),
+                    DropdownMenuItem(
+                      value: 'Transport',
+                      child: Text('Transport'),
+                    ),
+                    DropdownMenuItem(value: 'Food', child: Text('Food')),
+                    DropdownMenuItem(value: 'Other', child: Text('Other')),
+                  ],
+                  onChanged: (v) => setDlg(() => category = v ?? 'Utilities'),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: method,
+                  decoration: const InputDecoration(labelText: 'Method'),
+                  items: const [
+                    DropdownMenuItem(value: 'Cash', child: Text('Cash')),
+                    DropdownMenuItem(value: 'GCash', child: Text('GCash')),
+                    DropdownMenuItem(value: 'Maya', child: Text('Maya')),
+                    DropdownMenuItem(value: 'Bank', child: Text('Bank / Card')),
+                  ],
+                  onChanged: (v) => setDlg(() => method = v ?? 'Cash'),
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: amtCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Amount (PHP)'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              icon: const Icon(Icons.check_rounded),
+              onPressed: () {
+                final m = Money.tryParse(amtCtrl.text);
+                if (titleCtrl.text.trim().isEmpty ||
+                    m == null ||
+                    m.centavos <= 0) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Enter a valid title and positive PHP amount.',
+                      ),
+                    ),
+                  );
+                  return;
+                }
+                Navigator.of(ctx).pop(true);
+              },
+              label: const Text('Save'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Save'),
-          ),
-        ],
       ),
     );
     if (ok == true) {
       final m = Money.tryParse(amtCtrl.text);
       if (m != null && m.centavos > 0 && titleCtrl.text.trim().isNotEmpty) {
-        final id = _uuid.v4();
-        await ref.read(appDatabaseProvider).putRecord(
-          StorageStores.recurringExpenses,
-          id,
-          {
-            'id': id,
-            'title': titleCtrl.text.trim(),
-            'amountCentavos': m.centavos,
-            'lastGeneratedDate': '',
-          },
-        );
+        final id = (existing?['id'] as String?) ?? _uuid.v4();
+        await ref
+            .read(appDatabaseProvider)
+            .putRecord(StorageStores.recurringExpenses, id, {
+              'id': id,
+              'title': titleCtrl.text.trim(),
+              'amountCentavos': m.centavos,
+              'category': category,
+              'paymentMethod': method,
+              'lastGeneratedDate':
+                  (existing?['lastGeneratedDate'] as String?) ?? '',
+            });
         await _loadRecurring();
       }
     }
+  }
+
+  Future<void> _deleteRecurring(Map<String, dynamic> rec) async {
+    final ok = await showConfirmDeleteDialog(
+      context,
+      title: 'Delete Recurring Bill?',
+      message: 'Remove "${rec['title']}"?',
+    );
+    if (!ok) return;
+    await ref
+        .read(appDatabaseProvider)
+        .deleteRecord(StorageStores.recurringExpenses, rec['id'] as String);
+    await _loadRecurring();
   }
 
   Future<void> _postDueIdempotent(Map<String, dynamic> rec) async {
@@ -1075,8 +1256,8 @@ class _SchoolPayAndRecurringScreenState
             title: rec['title'] as String,
             type: TransactionType.expense,
             amountCentavos: (rec['amountCentavos'] as num).toInt(),
-            category: 'Utilities',
-            paymentMethod: 'Cash',
+            category: (rec['category'] as String?) ?? 'Utilities',
+            paymentMethod: (rec['paymentMethod'] as String?) ?? 'Cash',
             occurredAt: now,
             idempotencyKey: 'rec_${rec['id']}_$today',
             createdAt: now,
@@ -1093,6 +1274,11 @@ class _SchoolPayAndRecurringScreenState
           updated,
         );
     await _loadRecurring();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Logged "${rec['title']}" to Expenses.')),
+      );
+    }
   }
 
   @override
@@ -1101,6 +1287,7 @@ class _SchoolPayAndRecurringScreenState
     final schoolPay = announcements
         .where((a) => a.detectedAmountsCentavos.isNotEmpty)
         .toList();
+    final today = DateTime.now().toIso8601String().substring(0, 10);
 
     return Scaffold(
       appBar: AppBar(
@@ -1109,7 +1296,7 @@ class _SchoolPayAndRecurringScreenState
         ),
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _addRecurring,
+        onPressed: () => _addOrEditRecurring(),
         icon: const Icon(Icons.repeat_rounded),
         label: const Text('Add Recurring'),
       ),
@@ -1139,7 +1326,8 @@ class _SchoolPayAndRecurringScreenState
                             .map(AppStrings.formatPhpFromCentavos)
                             .join(', '),
                       ),
-                      trailing: FilledButton.tonal(
+                      trailing: FilledButton.tonalIcon(
+                        icon: const Icon(Icons.receipt_long_rounded, size: 16),
                         onPressed: () => showConfirmedTransactionDialog(
                           context: context,
                           ref: ref,
@@ -1147,7 +1335,7 @@ class _SchoolPayAndRecurringScreenState
                           initialCentavos: a.detectedAmountsCentavos.first,
                           initialCategory: 'School',
                         ),
-                        child: const Text('Record'),
+                        label: const Text('Record'),
                       ),
                     ),
               ],
@@ -1169,15 +1357,31 @@ class _SchoolPayAndRecurringScreenState
                   for (final r in _recurring)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
+                      onTap: () => _addOrEditRecurring(r),
                       title: Text(r['title'] as String),
                       subtitle: Text(
-                        AppStrings.formatPhpFromCentavos(
-                          (r['amountCentavos'] as num).toInt(),
-                        ),
+                        '${AppStrings.formatPhpFromCentavos((r['amountCentavos'] as num).toInt())} · ${(r['category'] as String?) ?? 'Utilities'}'
+                        '${r['lastGeneratedDate'] == today ? ' · Logged Today' : ''}',
                       ),
-                      trailing: FilledButton.tonal(
-                        onPressed: () => _postDueIdempotent(r),
-                        child: const Text('Log Today'),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          FilledButton.tonal(
+                            onPressed: r['lastGeneratedDate'] == today
+                                ? null
+                                : () => _postDueIdempotent(r),
+                            child: Text(
+                              r['lastGeneratedDate'] == today
+                                  ? 'Logged'
+                                  : 'Log Today',
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Delete recurring bill',
+                            icon: const Icon(Icons.delete_outline_rounded),
+                            onPressed: () => _deleteRecurring(r),
+                          ),
+                        ],
                       ),
                     ),
               ],
@@ -1208,13 +1412,66 @@ class FinanceAnalyticsScreen extends ConsumerWidget {
       AppColors.amber,
       AppColors.coral,
     ];
-    final entries = summary.expenseByCategory.entries.toList();
+    final entries = summary.expenseByCategory.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final totalExp = summary.expenseCentavos;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Financial Analytics & Forecast')),
+      appBar: AppBar(
+        title: const Text('Financial Analytics & Forecast'),
+        actions: [
+          IconButton(
+            tooltip: 'No-Spend Calendar',
+            onPressed: () => context.push('/finance/nospend'),
+            icon: const Icon(Icons.event_available_rounded),
+          ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          FuturisticHeroBanner(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'FINANCIAL ANALYTICS ENGINE',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: AppColors.cyan,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Total Spent: ${AppStrings.formatPhpFromCentavos(totalExp)}',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: 'Categories',
+                        value: '${entries.length}',
+                        icon: Icons.pie_chart_rounded,
+                        accent: AppColors.cyan,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FuturisticStatBox(
+                        label: '7d Est.',
+                        value: AppStrings.formatPhpFromCentavos(forecast7d),
+                        icon: Icons.trending_up_rounded,
+                        accent: AppColors.amber,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
           GlassCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1226,7 +1483,7 @@ class FinanceAnalyticsScreen extends ConsumerWidget {
                 const SizedBox(height: 12),
                 if (entries.isEmpty)
                   const Text('Record expenses to visualize category breakdown.')
-                else
+                else ...[
                   SizedBox(
                     height: 180,
                     child: PieChart(
@@ -1236,10 +1493,13 @@ class FinanceAnalyticsScreen extends ConsumerWidget {
                             PieChartSectionData(
                               value: entries[i].value / 100,
                               color: palette[i % palette.length],
-                              title: entries[i].key,
+                              title: totalExp > 0
+                                  ? '${((entries[i].value / totalExp) * 100).round()}%'
+                                  : '',
                               radius: 60,
                               titleStyle: const TextStyle(
                                 fontSize: 11,
+                                fontWeight: FontWeight.w700,
                                 color: Colors.white,
                               ),
                             ),
@@ -1247,6 +1507,30 @@ class FinanceAnalyticsScreen extends ConsumerWidget {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  for (int i = 0; i < entries.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 12,
+                            height: 12,
+                            decoration: BoxDecoration(
+                              color: palette[i % palette.length],
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text(entries[i].key)),
+                          Text(
+                            '${AppStrings.formatPhpFromCentavos(entries[i].value)} (${totalExp > 0 ? ((entries[i].value / totalExp) * 100).toStringAsFixed(0) : 0}%)',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
               ],
             ),
           ),
@@ -1269,6 +1553,12 @@ class FinanceAnalyticsScreen extends ConsumerWidget {
                   'Arithmetic estimate from your past 14 days of records (not financial advice).',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () => context.push('/finance/nospend'),
+                  icon: const Icon(Icons.event_available_rounded),
+                  label: const Text('Open No-Spend Calendar'),
+                ),
               ],
             ),
           ),
@@ -1279,15 +1569,33 @@ class FinanceAnalyticsScreen extends ConsumerWidget {
 }
 
 /// #55 Receipt Vault & #58 No-Spend Calendar.
-class ReceiptVaultScreen extends ConsumerWidget {
+class ReceiptVaultScreen extends ConsumerStatefulWidget {
   const ReceiptVaultScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final receipts = ref
+  ConsumerState<ReceiptVaultScreen> createState() => _ReceiptVaultScreenState();
+}
+
+class _ReceiptVaultScreenState extends ConsumerState<ReceiptVaultScreen> {
+  String _search = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final allReceipts = ref
         .watch(transactionsProvider)
         .where((t) => t.receiptPath != null || t.notes.contains('Receipt'))
         .toList();
+    final q = _search.trim().toLowerCase();
+    final receipts = q.isEmpty
+        ? allReceipts
+        : allReceipts
+              .where(
+                (r) =>
+                    r.title.toLowerCase().contains(q) ||
+                    r.notes.toLowerCase().contains(q) ||
+                    r.category.toLowerCase().contains(q),
+              )
+              .toList();
     final totalCentavos = receipts.fold<int>(
       0,
       (s, r) => s + r.amountCentavos,
@@ -1345,6 +1653,14 @@ class ReceiptVaultScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 12),
+          TextField(
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.search_rounded),
+              hintText: 'Search receipt records...',
+            ),
+            onChanged: (v) => setState(() => _search = v),
+          ),
+          const SizedBox(height: 12),
           if (receipts.isEmpty)
             GlassCard(
               child: Column(
@@ -1367,40 +1683,107 @@ class ReceiptVaultScreen extends ConsumerWidget {
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: GlassCard(
-                  child: ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(
-                      Icons.receipt_rounded,
-                      color: AppColors.cyan,
-                    ),
-                    title: Text(r.title),
-                    subtitle: Text(
-                      '${AppStrings.formatDate(r.occurredAt)} · ${r.notes}',
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          r.money.format(),
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        IconButton(
-                          tooltip: 'Edit receipt record',
-                          icon: const Icon(Icons.edit_rounded),
-                          onPressed: () => showConfirmedTransactionDialog(
-                            context: context,
-                            ref: ref,
-                            existing: r,
+                  onTap: () => showDialog<void>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+                      title: FuturisticDialogHeader(
+                        icon: Icons.receipt_long_rounded,
+                        title: r.title,
+                        subtitle:
+                            '${r.category} · ${r.paymentMethod} · ${AppStrings.formatDate(r.occurredAt)}',
+                        accent: AppColors.cyan,
+                      ),
+                      content: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            r.money.format(),
+                            style: Theme.of(ctx).textTheme.headlineSmall,
                           ),
+                          const SizedBox(height: 8),
+                          Text(r.notes.isEmpty ? 'No additional notes.' : r.notes),
+                        ],
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            showConfirmedTransactionDialog(
+                              context: context,
+                              ref: ref,
+                              existing: r,
+                            );
+                          },
+                          child: const Text('Edit'),
                         ),
-                        IconButton(
-                          tooltip: 'Delete receipt record',
-                          icon: const Icon(Icons.delete_outline_rounded),
-                          onPressed: () =>
-                              ref.read(transactionsProvider.notifier).remove(r.id),
+                        FilledButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          child: const Text('Close'),
                         ),
                       ],
                     ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.receipt_rounded,
+                        color: AppColors.cyan,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              r.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                            Text(
+                              '${AppStrings.formatDate(r.occurredAt)} · ${r.notes}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        r.money.format(),
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: 'Edit receipt record',
+                        icon: const Icon(Icons.edit_rounded, size: 19),
+                        onPressed: () => showConfirmedTransactionDialog(
+                          context: context,
+                          ref: ref,
+                          existing: r,
+                        ),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: 'Delete receipt record',
+                        icon: const Icon(Icons.delete_outline_rounded, size: 19),
+                        onPressed: () async {
+                          final ok = await showConfirmDeleteDialog(
+                            context,
+                            title: 'Delete Receipt Record?',
+                            message: 'Remove "${r.title}" (${r.money.format()})?',
+                          );
+                          if (ok) {
+                            await ref
+                                .read(transactionsProvider.notifier)
+                                .remove(r.id);
+                          }
+                        },
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -1410,30 +1793,96 @@ class ReceiptVaultScreen extends ConsumerWidget {
   }
 }
 
-class NoSpendCalendarScreen extends ConsumerWidget {
+class NoSpendCalendarScreen extends ConsumerStatefulWidget {
   const NoSpendCalendarScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<NoSpendCalendarScreen> createState() =>
+      _NoSpendCalendarScreenState();
+}
+
+class _NoSpendCalendarScreenState extends ConsumerState<NoSpendCalendarScreen> {
+  late DateTime _viewedMonth = DateTime(DateTime.now().year, DateTime.now().month);
+
+  static const _monthNames = [
+    '',
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
+  ];
+
+  void _showDaySheet(
+    BuildContext context,
+    int day,
+    List<LedgerTransactionModel> dayTxs,
+  ) {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${_monthNames[_viewedMonth.month]} $day, ${_viewedMonth.year}',
+              style: Theme.of(ctx).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 8),
+            if (dayTxs.isEmpty)
+              const Text('Clean day — no discretionary expenses logged.')
+            else
+              for (final t in dayTxs)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(t.title),
+                  subtitle: Text(
+                    '${t.category} · ${t.isEssential ? "Essential" : "Discretionary"}',
+                  ),
+                  trailing: Text(t.money.format()),
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final txs = ref.watch(transactionsProvider);
     final now = DateTime.now();
-    final daysInMonth = DateTime(now.year, now.month + 1, 0).day;
-    final leadingBlanks = DateTime(now.year, now.month, 1).weekday - 1;
+    final isCurrentMonth =
+        _viewedMonth.year == now.year && _viewedMonth.month == now.month;
+    final daysInMonth =
+        DateTime(_viewedMonth.year, _viewedMonth.month + 1, 0).day;
+    final elapsedDays = isCurrentMonth ? now.day : daysInMonth;
+    final leadingBlanks =
+        DateTime(_viewedMonth.year, _viewedMonth.month, 1).weekday - 1;
     final discretionaryDays = <int>{};
     for (final t in txs) {
       if (t.type == TransactionType.expense &&
           !t.isEssential &&
-          t.occurredAt.year == now.year &&
-          t.occurredAt.month == now.month) {
+          t.occurredAt.year == _viewedMonth.year &&
+          t.occurredAt.month == _viewedMonth.month) {
         discretionaryDays.add(t.occurredAt.day);
       }
     }
     final cleanDays = List.generate(
-      now.day,
+      elapsedDays,
       (i) => i + 1,
     ).where((d) => !discretionaryDays.contains(d)).length;
     var streak = 0;
-    for (int d = now.day; d >= 1; d--) {
+    for (int d = elapsedDays; d >= 1; d--) {
       if (discretionaryDays.contains(d)) break;
       streak++;
     }
@@ -1466,7 +1915,7 @@ class NoSpendCalendarScreen extends ConsumerWidget {
                     Expanded(
                       child: FuturisticStatBox(
                         label: 'Clean Days',
-                        value: '$cleanDays / ${now.day}',
+                        value: '$cleanDays / $elapsedDays',
                         icon: Icons.verified_rounded,
                         accent: AppColors.emerald,
                       ),
@@ -1497,6 +1946,36 @@ class NoSpendCalendarScreen extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    IconButton(
+                      tooltip: 'Previous month',
+                      icon: const Icon(Icons.chevron_left_rounded),
+                      onPressed: () => setState(() {
+                        _viewedMonth = DateTime(
+                          _viewedMonth.year,
+                          _viewedMonth.month - 1,
+                        );
+                      }),
+                    ),
+                    Text(
+                      '${_monthNames[_viewedMonth.month]} ${_viewedMonth.year}',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    IconButton(
+                      tooltip: 'Next month',
+                      icon: const Icon(Icons.chevron_right_rounded),
+                      onPressed: () => setState(() {
+                        _viewedMonth = DateTime(
+                          _viewedMonth.year,
+                          _viewedMonth.month + 1,
+                        );
+                      }),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
                   children: [
                     for (final w in weekdays)
                       Expanded(
@@ -1524,43 +2003,81 @@ class NoSpendCalendarScreen extends ConsumerWidget {
                       return const SizedBox.shrink();
                     }
                     final day = index - leadingBlanks + 1;
-                    final isFuture = day > now.day;
-                    final isToday = day == now.day;
+                    final isFuture =
+                        _viewedMonth.isAfter(DateTime(now.year, now.month)) ||
+                        (isCurrentMonth && day > now.day);
+                    final isToday = isCurrentMonth && day == now.day;
                     final isSpend = discretionaryDays.contains(day);
+                    final dayTxs = txs
+                        .where(
+                          (t) =>
+                              t.occurredAt.year == _viewedMonth.year &&
+                              t.occurredAt.month == _viewedMonth.month &&
+                              t.occurredAt.day == day,
+                        )
+                        .toList();
                     final bg = isFuture
                         ? AppColors.midnight.withValues(alpha: 0.35)
                         : (isSpend
                               ? AppColors.amber.withValues(alpha: 0.25)
                               : AppColors.emerald.withValues(alpha: 0.24));
-                    return Container(
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: bg,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: isToday
-                              ? AppColors.cyan
-                              : (isFuture
-                                    ? AppColors.slateMuted.withValues(
-                                        alpha: 0.28,
-                                      )
-                                    : (isSpend
-                                          ? AppColors.amber
-                                          : AppColors.emerald)),
-                          width: isToday ? 1.8 : 1,
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => _showDaySheet(context, day, dayTxs),
+                      child: Container(
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: bg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isToday
+                                ? AppColors.cyan
+                                : (isFuture
+                                      ? AppColors.slateMuted.withValues(
+                                          alpha: 0.28,
+                                        )
+                                      : (isSpend
+                                            ? AppColors.amber
+                                            : AppColors.emerald)),
+                            width: isToday ? 1.8 : 1,
+                          ),
                         ),
-                      ),
-                      child: Text(
-                        '$day',
-                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: isFuture ? AppColors.slateMuted : null,
-                          fontWeight: isToday
-                              ? FontWeight.w700
-                              : FontWeight.w500,
+                        child: Text(
+                          '$day',
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(
+                                color: isFuture ? AppColors.slateMuted : null,
+                                fontWeight: isToday
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
                         ),
                       ),
                     );
                   },
+                ),
+                const SizedBox(height: 12),
+                const Wrap(
+                  spacing: 10,
+                  runSpacing: 6,
+                  children: [
+                    Chip(
+                      avatar: Icon(
+                        Icons.circle,
+                        size: 12,
+                        color: AppColors.emerald,
+                      ),
+                      label: Text('No-Spend Day'),
+                    ),
+                    Chip(
+                      avatar: Icon(
+                        Icons.circle,
+                        size: 12,
+                        color: AppColors.amber,
+                      ),
+                      label: Text('Discretionary Spend'),
+                    ),
+                  ],
                 ),
               ],
             ),

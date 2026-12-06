@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:image/image.dart' as img;
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -67,10 +68,18 @@ class DocumentsSuiteScreen extends StatefulWidget {
 
 class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
   final List<({String name, Uint8List bytes})> _pages = [];
+  final _picker = ImagePicker();
   final _nameCtrl = TextEditingController(text: 'DeadlineSnap_Scan');
   final _splitCtrl = TextEditingController(text: '1');
   int _quality = 80;
   bool _grayscale = false;
+  int _cachedSampleBytes = 0;
+
+  void _recomputeSampleEstimate() {
+    _cachedSampleBytes = _pages.isNotEmpty
+        ? _processImage(_pages.first.bytes).length
+        : 0;
+  }
 
   Future<void> _addImages() async {
     final picked = await FilePicker.platform.pickFiles(
@@ -79,12 +88,45 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
       withData: true,
     );
     if (picked == null) return;
+    int skipped = 0;
     for (final f in picked.files) {
       if (f.bytes == null) continue;
-      if (f.bytes!.length > 20 * 1024 * 1024) continue;
+      if (f.bytes!.length > 20 * 1024 * 1024) {
+        skipped++;
+        continue;
+      }
       _pages.add((name: f.name, bytes: f.bytes!));
     }
-    setState(() {});
+    _recomputeSampleEstimate();
+    if (mounted) {
+      setState(() {});
+      if (skipped > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Skipped $skipped file(s) larger than 20 MB.')),
+        );
+      }
+    }
+  }
+
+  Future<void> _captureCameraPage() async {
+    try {
+      final shot = await _picker.pickImage(
+        source: ImageSource.camera,
+        maxWidth: 2048,
+      );
+      if (shot == null) return;
+      final bytes = await shot.readAsBytes();
+      if (bytes.length > 20 * 1024 * 1024) return;
+      _pages.add((name: shot.name, bytes: bytes));
+      _recomputeSampleEstimate();
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Camera unavailable: $e')),
+        );
+      }
+    }
   }
 
   Uint8List _processImage(Uint8List src) {
@@ -97,8 +139,7 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
     return Uint8List.fromList(img.encodeJpg(processed, quality: _quality));
   }
 
-  Future<void> _exportPdf({List<int>? pageSelection}) async {
-    if (_pages.isEmpty) return;
+  Future<Uint8List> _buildPdfBytes({List<int>? pageSelection}) async {
     final doc = pw.Document();
     final indices =
         pageSelection ?? [for (int i = 1; i <= _pages.length; i++) i];
@@ -112,11 +153,28 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
         ),
       );
     }
-    final bytes = await doc.save();
+    return doc.save();
+  }
+
+  Future<void> _exportPdf({List<int>? pageSelection}) async {
+    if (_pages.isEmpty) return;
+    final bytes = await _buildPdfBytes(pageSelection: pageSelection);
     await Printing.layoutPdf(
       name: '${sanitizeSmartFileName(_nameCtrl.text)}.pdf',
       onLayout: (_) async => bytes,
     );
+  }
+
+  Future<void> _sharePdf({List<int>? pageSelection}) async {
+    if (_pages.isEmpty) return;
+    final bytes = await _buildPdfBytes(pageSelection: pageSelection);
+    await Share.shareXFiles([
+      XFile.fromData(
+        bytes,
+        mimeType: 'application/pdf',
+        name: '${sanitizeSmartFileName(_nameCtrl.text)}.pdf',
+      ),
+    ]);
   }
 
   void _rotatePage(int index) {
@@ -129,6 +187,7 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
         name: page.name,
         bytes: Uint8List.fromList(img.encodePng(rotated)),
       );
+      _recomputeSampleEstimate();
     });
   }
 
@@ -142,9 +201,7 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
   @override
   Widget build(BuildContext context) {
     final rawTotal = _pages.fold<int>(0, (s, p) => s + p.bytes.length);
-    final sampleCompressed = _pages.isNotEmpty
-        ? _processImage(_pages.first.bytes).length
-        : 0;
+    final sampleCompressed = _cachedSampleBytes;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Documents & PDF Suite')),
@@ -218,15 +275,34 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
+                  runSpacing: 8,
                   children: [
                     FilledButton.icon(
                       onPressed: _addImages,
                       icon: const Icon(Icons.add_photo_alternate_rounded),
                       label: const Text('Add Images / Pages'),
                     ),
+                    OutlinedButton.icon(
+                      onPressed: _captureCameraPage,
+                      icon: const Icon(Icons.camera_alt_rounded),
+                      label: const Text('Scan Page'),
+                    ),
                     if (_pages.isNotEmpty)
-                      OutlinedButton.icon(
-                        onPressed: () => setState(() => _pages.clear()),
+                      TextButton.icon(
+                        onPressed: () async {
+                          final ok = await showConfirmDeleteDialog(
+                            context,
+                            title: 'Clear All Pages?',
+                            message: 'Remove all ${_pages.length} queued page(s)?',
+                            confirmLabel: 'Clear',
+                          );
+                          if (ok) {
+                            setState(() {
+                              _pages.clear();
+                              _cachedSampleBytes = 0;
+                            });
+                          }
+                        },
                         icon: const Icon(Icons.clear_all_rounded),
                         label: const Text('Clear'),
                       ),
@@ -236,7 +312,10 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   value: _grayscale,
-                  onChanged: (v) => setState(() => _grayscale = v),
+                  onChanged: (v) {
+                    setState(() => _grayscale = v);
+                    _recomputeSampleEstimate();
+                  },
                   title: const Text('Document Scan High-Contrast Grayscale'),
                 ),
                 Text('Compression Quality: $_quality%'),
@@ -246,6 +325,7 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
                   divisions: 13,
                   value: _quality.toDouble(),
                   onChanged: (v) => setState(() => _quality = v.round()),
+                  onChangeEnd: (_) => setState(_recomputeSampleEstimate),
                 ),
                 if (_pages.isNotEmpty)
                   Text(
@@ -256,7 +336,13 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
             ),
           ),
           const SizedBox(height: 12),
-          if (_pages.isNotEmpty) ...[
+          if (_pages.isEmpty)
+            const GlassCard(
+              child: Text(
+                'No pages queued yet. Tap "Add Images / Pages" or "Scan Page" to build, compress, reorder, and split a PDF offline.',
+              ),
+            )
+          else ...[
             GlassCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -337,13 +423,20 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
                   const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
+                    runSpacing: 8,
                     children: [
                       FilledButton.icon(
                         onPressed: () => _exportPdf(),
                         icon: const Icon(Icons.picture_as_pdf_rounded),
                         label: const Text('Build Merged PDF'),
                       ),
-                      OutlinedButton(
+                      OutlinedButton.icon(
+                        onPressed: () => _sharePdf(),
+                        icon: const Icon(Icons.share_rounded),
+                        label: const Text('Share PDF'),
+                      ),
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.content_cut_rounded, size: 16),
                         onPressed: () {
                           final sel = parsePageRangeSpec(
                             _splitCtrl.text,
@@ -359,7 +452,7 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
                           }
                           _exportPdf(pageSelection: sel);
                         },
-                        child: const Text('Export Selected Range'),
+                        label: const Text('Export Selected Range'),
                       ),
                     ],
                   ),
@@ -383,6 +476,7 @@ class SmartPrivacyScreen extends StatefulWidget {
 
 class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
   Uint8List? _bytes;
+  Uint8List? _originalBytes;
   double _boxLeftRatio = 0.1;
   double _boxTopRatio = 0.2;
   double _boxWidthRatio = 0.5;
@@ -394,7 +488,10 @@ class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
       withData: true,
     );
     if (res != null && res.files.single.bytes != null) {
-      setState(() => _bytes = res.files.single.bytes);
+      setState(() {
+        _originalBytes = res.files.single.bytes;
+        _bytes = res.files.single.bytes;
+      });
     }
   }
 
@@ -430,9 +527,18 @@ class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
 
   /// Irreversibly burns black pixels into selected region and re-encodes PNG
   /// without EXIF metadata.
-  void _burnRedaction() {
+  Future<void> _burnRedaction() async {
     final src = _bytes;
     if (src == null) return;
+    final ok = await showConfirmDeleteDialog(
+      context,
+      title: 'Burn Redaction Region?',
+      message:
+          'This burns solid black pixels into the selected area and strips EXIF metadata.',
+      confirmLabel: 'Burn Now',
+      accent: AppColors.amber,
+    );
+    if (!ok || !mounted) return;
     final decoded = img.decodeImage(src);
     if (decoded == null) return;
 
@@ -500,25 +606,35 @@ class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
                   Image.memory(_bytes!, width: double.infinity, fit: BoxFit.fitWidth),
                   Positioned.fill(
                     child: LayoutBuilder(
-                      builder: (context, constraints) => Stack(
-                        children: [
-                          Positioned(
-                            left: _boxLeftRatio * constraints.maxWidth,
-                            top: _boxTopRatio * constraints.maxHeight,
-                            width: _boxWidthRatio * constraints.maxWidth,
-                            height: _boxHeightRatio * constraints.maxHeight,
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.7),
-                                border: Border.all(
-                                  color: AppColors.coral,
-                                  width: 2,
+                      builder: (context, constraints) {
+                        final effW = _boxWidthRatio.clamp(
+                          0.05,
+                          (1.0 - _boxLeftRatio).clamp(0.05, 1.0),
+                        );
+                        final effH = _boxHeightRatio.clamp(
+                          0.05,
+                          (1.0 - _boxTopRatio).clamp(0.05, 1.0),
+                        );
+                        return Stack(
+                          children: [
+                            Positioned(
+                              left: _boxLeftRatio * constraints.maxWidth,
+                              top: _boxTopRatio * constraints.maxHeight,
+                              width: effW * constraints.maxWidth,
+                              height: effH * constraints.maxHeight,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.7),
+                                  border: Border.all(
+                                    color: AppColors.coral,
+                                    width: 2,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
+                          ],
+                        );
+                      },
                     ),
                   ),
                 ],
@@ -580,8 +696,17 @@ class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
                         icon: const Icon(Icons.picture_as_pdf_rounded),
                         label: const Text('Export Clean PDF'),
                       ),
+                      if (_originalBytes != null && _bytes != _originalBytes)
+                        OutlinedButton.icon(
+                          onPressed: () => setState(() => _bytes = _originalBytes),
+                          icon: const Icon(Icons.undo_rounded),
+                          label: const Text('Reset Original'),
+                        ),
                       TextButton.icon(
-                        onPressed: () => setState(() => _bytes = null),
+                        onPressed: () => setState(() {
+                          _bytes = null;
+                          _originalBytes = null;
+                        }),
                         icon: const Icon(Icons.clear_rounded),
                         label: const Text('Clear'),
                       ),

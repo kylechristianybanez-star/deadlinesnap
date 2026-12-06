@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:printing/printing.dart';
@@ -74,15 +75,82 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     if (mounted) setState(() => _groups = rows);
   }
 
-  Future<void> _deleteGroup(String id) async {
-    await ref.read(appDatabaseProvider).deleteRecord(StorageStores.groups, id);
+  Future<void> _deleteGroup(Map<String, dynamic> group) async {
+    final ok = await showConfirmDeleteDialog(
+      context,
+      title: 'Delete Group?',
+      message: 'Remove "${group['name']}" and all its tasks & records?',
+    );
+    if (!ok) return;
+    await ref
+        .read(appDatabaseProvider)
+        .deleteRecord(StorageStores.groups, group['id'] as String);
     await _loadGroups();
+  }
+
+  Future<void> _editGroupName(Map<String, dynamic> group) async {
+    final ctrl = TextEditingController(text: group['name'] as String? ?? '');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        title: const FuturisticDialogHeader(
+          icon: Icons.edit_rounded,
+          title: 'Rename Group',
+          accent: AppColors.cyan,
+        ),
+        content: TextField(
+          controller: ctrl,
+          decoration: const InputDecoration(labelText: 'Group Name *'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            icon: const Icon(Icons.check_rounded),
+            onPressed: () {
+              if (ctrl.text.trim().length < 2) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  const SnackBar(
+                    content: Text('Group name must be at least 2 characters.'),
+                  ),
+                );
+                return;
+              }
+              Navigator.of(ctx).pop(true);
+            },
+            label: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      final copy = Map<String, dynamic>.from(group);
+      copy['name'] = ctrl.text.trim();
+      await ref
+          .read(appDatabaseProvider)
+          .putRecord(
+            StorageStores.groups,
+            copy['id'] as String,
+            copy,
+            searchText: copy['name'] as String,
+          );
+      await _loadGroups();
+    }
   }
 
   Future<void> _deleteGroupTask(
     Map<String, dynamic> group,
     int taskIndex,
   ) async {
+    final ok = await showConfirmDeleteDialog(
+      context,
+      title: 'Remove Shared Task?',
+      message: 'Delete this task from ${group['name']}?',
+    );
+    if (!ok) return;
     final copy = Map<String, dynamic>.from(group);
     final list = List<Map<String, dynamic>>.from(
       (copy['tasks'] as List? ?? const []).map(
@@ -102,6 +170,12 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     Map<String, dynamic> group,
     int contribIndex,
   ) async {
+    final ok = await showConfirmDeleteDialog(
+      context,
+      title: 'Remove Contribution?',
+      message: 'Delete this recorded GroupFund entry?',
+    );
+    if (!ok) return;
     final copy = Map<String, dynamic>.from(group);
     final list = List<Map<String, dynamic>>.from(
       (copy['contributions'] as List? ?? const []).map(
@@ -111,6 +185,156 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     if (contribIndex < 0 || contribIndex >= list.length) return;
     list.removeAt(contribIndex);
     copy['contributions'] = list;
+    await ref
+        .read(appDatabaseProvider)
+        .putRecord(StorageStores.groups, copy['id'] as String, copy);
+    await _loadGroups();
+  }
+
+  Future<void> _addMeeting(Map<String, dynamic> group) async {
+    final titleCtrl = TextEditingController();
+    final timeCtrl = TextEditingController(text: 'Fri 4:00 PM · Library / Zoom');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        title: const FuturisticDialogHeader(
+          icon: Icons.video_call_rounded,
+          title: 'Schedule Group Meeting',
+          accent: AppColors.violet,
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: titleCtrl,
+              decoration: const InputDecoration(labelText: 'Agenda / Topic *'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: timeCtrl,
+              decoration: const InputDecoration(labelText: 'Time & Location'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            icon: const Icon(Icons.check_rounded),
+            onPressed: () {
+              if (titleCtrl.text.trim().isEmpty) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  const SnackBar(content: Text('Enter a meeting topic.')),
+                );
+                return;
+              }
+              Navigator.of(ctx).pop(true);
+            },
+            label: const Text('Add'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      final copy = Map<String, dynamic>.from(group);
+      final list = List<Map<String, dynamic>>.from(
+        (copy['meetings'] as List? ?? const []).map(
+          (e) => Map<String, dynamic>.from(e as Map),
+        ),
+      );
+      list.add({
+        'topic': titleCtrl.text.trim(),
+        'when': timeCtrl.text.trim(),
+      });
+      copy['meetings'] = list;
+      await ref
+          .read(appDatabaseProvider)
+          .putRecord(StorageStores.groups, copy['id'] as String, copy);
+      await _loadGroups();
+    }
+  }
+
+  Future<void> _deleteMeeting(Map<String, dynamic> group, int idx) async {
+    final copy = Map<String, dynamic>.from(group);
+    final list = List<Map<String, dynamic>>.from(
+      (copy['meetings'] as List? ?? const []).map(
+        (e) => Map<String, dynamic>.from(e as Map),
+      ),
+    );
+    if (idx < 0 || idx >= list.length) return;
+    list.removeAt(idx);
+    copy['meetings'] = list;
+    await ref
+        .read(appDatabaseProvider)
+        .putRecord(StorageStores.groups, copy['id'] as String, copy);
+    await _loadGroups();
+  }
+
+  Future<void> _addGroupAnnouncement(Map<String, dynamic> group) async {
+    final msgCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        title: const FuturisticDialogHeader(
+          icon: Icons.campaign_rounded,
+          title: 'Post Group Announcement',
+          accent: AppColors.amber,
+        ),
+        content: TextField(
+          controller: msgCtrl,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            labelText: 'Notice *',
+            hintText: 'e.g., Slides deadline moved to Thursday night',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            icon: const Icon(Icons.check_rounded),
+            onPressed: () {
+              if (msgCtrl.text.trim().isEmpty) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  const SnackBar(content: Text('Enter announcement text.')),
+                );
+                return;
+              }
+              Navigator.of(ctx).pop(true);
+            },
+            label: const Text('Post'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      final copy = Map<String, dynamic>.from(group);
+      final list = List<String>.from(
+        (copy['announcements'] as List? ?? const []).map((e) => '$e'),
+      );
+      list.add(msgCtrl.text.trim());
+      copy['announcements'] = list;
+      await ref
+          .read(appDatabaseProvider)
+          .putRecord(StorageStores.groups, copy['id'] as String, copy);
+      await _loadGroups();
+    }
+  }
+
+  Future<void> _deleteGroupAnnouncement(Map<String, dynamic> group, int idx) async {
+    final copy = Map<String, dynamic>.from(group);
+    final list = List<String>.from(
+      (copy['announcements'] as List? ?? const []).map((e) => '$e'),
+    );
+    if (idx < 0 || idx >= list.length) return;
+    list.removeAt(idx);
+    copy['announcements'] = list;
     await ref
         .read(appDatabaseProvider)
         .putRecord(StorageStores.groups, copy['id'] as String, copy);
@@ -145,12 +369,20 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
             onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('Cancel'),
           ),
-          FilledButton(
+          FilledButton.icon(
+            icon: const Icon(Icons.check_rounded),
             onPressed: () {
-              if (nameCtrl.text.trim().length < 2) return;
+              if (nameCtrl.text.trim().length < 2) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  const SnackBar(
+                    content: Text('Group name must be at least 2 characters.'),
+                  ),
+                );
+                return;
+              }
               Navigator.of(ctx).pop(true);
             },
-            child: const Text('Create'),
+            label: const Text('Create'),
           ),
         ],
       ),
@@ -180,7 +412,12 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('PeerSync Import (Validated JSON)'),
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        title: const FuturisticDialogHeader(
+          icon: Icons.qr_code_scanner_rounded,
+          title: 'PeerSync Import (Validated JSON)',
+          accent: AppColors.cyan,
+        ),
         content: TextField(
           controller: ctrl,
           maxLines: 5,
@@ -193,9 +430,10 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
             onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('Cancel'),
           ),
-          FilledButton(
+          FilledButton.icon(
+            icon: const Icon(Icons.check_rounded),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Validate & Join'),
+            label: const Text('Validate & Join'),
           ),
         ],
       ),
@@ -248,7 +486,12 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Add Shared Task'),
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        title: const FuturisticDialogHeader(
+          icon: Icons.add_task_rounded,
+          title: 'Add Shared Task',
+          accent: AppColors.cyan,
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -268,9 +511,18 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
             onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('Cancel'),
           ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Add'),
+          FilledButton.icon(
+            icon: const Icon(Icons.check_rounded),
+            onPressed: () {
+              if (titleCtrl.text.trim().isEmpty) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  const SnackBar(content: Text('Enter a task title.')),
+                );
+                return;
+              }
+              Navigator.of(ctx).pop(true);
+            },
+            label: const Text('Add'),
           ),
         ],
       ),
@@ -302,14 +554,16 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Record GroupFund Contribution'),
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        title: const FuturisticDialogHeader(
+          icon: Icons.payments_outlined,
+          title: 'Record GroupFund Contribution',
+          subtitle: 'Personal record only — no money held',
+          accent: AppColors.emerald,
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text(
-              'Records only — DeadlineSnap does not hold money or verify payments.',
-            ),
-            const SizedBox(height: 8),
             TextField(
               controller: memberCtrl,
               decoration: const InputDecoration(labelText: 'Member Name *'),
@@ -317,7 +571,9 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
             const SizedBox(height: 8),
             TextField(
               controller: amtCtrl,
-              keyboardType: TextInputType.number,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
               decoration: const InputDecoration(labelText: 'Amount (PHP) *'),
             ),
           ],
@@ -327,9 +583,21 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
             onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('Cancel'),
           ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Record'),
+          FilledButton.icon(
+            icon: const Icon(Icons.check_rounded),
+            onPressed: () {
+              final m = Money.tryParse(amtCtrl.text);
+              if (memberCtrl.text.trim().isEmpty || m == null || m.centavos <= 0) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  const SnackBar(
+                    content: Text('Enter member name and positive PHP amount.'),
+                  ),
+                );
+                return;
+              }
+              Navigator.of(ctx).pop(true);
+            },
+            label: const Text('Record'),
           ),
         ],
       ),
@@ -363,6 +631,8 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     final doc = pw.Document();
     final tasks = (group['tasks'] as List? ?? const []);
     final contribs = (group['contributions'] as List? ?? const []);
+    final meetings = (group['meetings'] as List? ?? const []);
+    final notices = (group['announcements'] as List? ?? const []);
     doc.addPage(
       pw.Page(
         build: (_) => pw.Column(
@@ -384,6 +654,17 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
               pw.Text(
                 '- ${(c as Map)['member']}: PHP ${((c['centavos'] as num) / 100).toStringAsFixed(2)}',
               ),
+            if (meetings.isNotEmpty) ...[
+              pw.SizedBox(height: 10),
+              pw.Text('Meetings (${meetings.length}):'),
+              for (final m in meetings)
+                pw.Text('- ${(m as Map)['topic']} (${m['when']})'),
+            ],
+            if (notices.isNotEmpty) ...[
+              pw.SizedBox(height: 10),
+              pw.Text('Announcements (${notices.length}):'),
+              for (final n in notices) pw.Text('- $n'),
+            ],
           ],
         ),
       ),
@@ -500,6 +781,8 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
                       .where((t) => (t as Map)['done'] == true)
                       .length;
                   final contribs = (g['contributions'] as List? ?? const []);
+                  final meetings = (g['meetings'] as List? ?? const []);
+                  final notices = (g['announcements'] as List? ?? const []);
                   final totalContrib = contribs.fold<int>(
                     0,
                     (s, c) => s + ((c as Map)['centavos'] as num).toInt(),
@@ -511,6 +794,8 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
                     'expiresAt': g['inviteExpiresAt'],
                     'tasks': tasks,
                     'contributions': contribs,
+                    'meetings': meetings,
+                    'announcements': notices,
                   });
 
                   return Padding(
@@ -540,10 +825,14 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
                                 ),
                               ),
                               IconButton(
+                                tooltip: 'Rename group',
+                                icon: const Icon(Icons.edit_rounded, size: 18),
+                                onPressed: () => _editGroupName(g),
+                              ),
+                              IconButton(
                                 tooltip: 'Delete group',
                                 icon: const Icon(Icons.delete_outline_rounded),
-                                onPressed: () =>
-                                    _deleteGroup(g['id'] as String),
+                                onPressed: () => _deleteGroup(g),
                               ),
                             ],
                           ),
@@ -621,6 +910,55 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
                               ],
                             ),
                           ],
+                          if (meetings.isNotEmpty) ...[
+                            const Divider(height: 16),
+                            Text(
+                              'Meetings (${meetings.length})',
+                              style: Theme.of(context).textTheme.labelMedium,
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (int mi = 0; mi < meetings.length; mi++)
+                                  InputChip(
+                                    avatar: const Icon(
+                                      Icons.video_call_rounded,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      '${(meetings[mi] as Map)['topic']} (${meetings[mi]['when']})',
+                                    ),
+                                    onDeleted: () => _deleteMeeting(g, mi),
+                                  ),
+                              ],
+                            ),
+                          ],
+                          if (notices.isNotEmpty) ...[
+                            const Divider(height: 16),
+                            Text(
+                              'Announcements (${notices.length})',
+                              style: Theme.of(context).textTheme.labelMedium,
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (int ni = 0; ni < notices.length; ni++)
+                                  InputChip(
+                                    avatar: const Icon(
+                                      Icons.campaign_rounded,
+                                      size: 16,
+                                    ),
+                                    label: Text('${notices[ni]}'),
+                                    onDeleted: () =>
+                                        _deleteGroupAnnouncement(g, ni),
+                                  ),
+                              ],
+                            ),
+                          ],
                           const SizedBox(height: 8),
                           Wrap(
                             spacing: 8,
@@ -637,12 +975,32 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
                                 label: const Text('Contribution'),
                               ),
                               OutlinedButton.icon(
+                                onPressed: () => _addMeeting(g),
+                                icon: const Icon(Icons.video_call_rounded),
+                                label: const Text('Meeting'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: () => _addGroupAnnouncement(g),
+                                icon: const Icon(Icons.campaign_rounded),
+                                label: const Text('Notice'),
+                              ),
+                              OutlinedButton.icon(
                                 onPressed: () {
                                   showDialog<void>(
                                     context: context,
                                     builder: (ctx) => AlertDialog(
-                                      title: const Text(
-                                        'SmartInvite / PeerSync QR',
+                                      titlePadding: const EdgeInsets.fromLTRB(
+                                        20,
+                                        20,
+                                        20,
+                                        0,
+                                      ),
+                                      title: FuturisticDialogHeader(
+                                        icon: Icons.qr_code_2_rounded,
+                                        title: 'SmartInvite / PeerSync QR',
+                                        subtitle:
+                                            'Code: ${g['inviteCode']}',
+                                        accent: AppColors.cyan,
                                       ),
                                       content: SizedBox(
                                         width: 220,
@@ -656,6 +1014,26 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
                                         ),
                                       ),
                                       actions: [
+                                        TextButton.icon(
+                                          icon: const Icon(Icons.copy_rounded),
+                                          onPressed: () {
+                                            Clipboard.setData(
+                                              ClipboardData(
+                                                text: '${g['inviteCode']}',
+                                              ),
+                                            );
+                                            ScaffoldMessenger.of(
+                                              context,
+                                            ).showSnackBar(
+                                              const SnackBar(
+                                                content: Text(
+                                                  'Invite code copied.',
+                                                ),
+                                              ),
+                                            );
+                                          },
+                                          label: const Text('Copy Code'),
+                                        ),
                                         TextButton(
                                           onPressed: () =>
                                               Share.share(peerJson),

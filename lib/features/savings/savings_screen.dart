@@ -25,26 +25,37 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
   int _simTargetPesos = 5000;
   bool _reminderDismissed = false;
 
-  Future<void> _openCreateGoal() async {
-    final nameCtrl = TextEditingController();
-    final targetCtrl = TextEditingController();
-    final weeklyCtrl = TextEditingController(text: '150');
-    bool isEmergency = false;
-    bool isEnvelope = false;
+  Future<void> _openGoalEditor([SavingsGoalModel? existing]) async {
+    final isEdit = existing != null;
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final targetCtrl = TextEditingController(
+      text: existing != null
+          ? (existing.targetCentavos / 100).toStringAsFixed(2)
+          : '',
+    );
+    final weeklyCtrl = TextEditingController(
+      text: existing != null
+          ? (existing.weeklyContributionCentavos / 100).toStringAsFixed(2)
+          : '150',
+    );
+    bool isEmergency = existing?.isEmergencyFund ?? false;
+    bool isEnvelope = existing?.isEnvelope ?? false;
+    String? errorMsg;
 
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
-          title: const FuturisticDialogHeader(
+          title: FuturisticDialogHeader(
             icon: Icons.savings_rounded,
-            title: 'New Savings Goal',
+            title: isEdit ? 'Edit Savings Goal' : 'New Savings Goal',
             subtitle: 'Track cash allocations visually',
             accent: AppColors.cyan,
           ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 TextField(
                   controller: nameCtrl,
@@ -57,7 +68,9 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                 const SizedBox(height: 10),
                 TextField(
                   controller: targetCtrl,
-                  keyboardType: TextInputType.number,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
                   decoration: const InputDecoration(
                     labelText: 'Target Amount (PHP) *',
                     hintText: 'e.g., 2500.00',
@@ -67,7 +80,9 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                 const SizedBox(height: 10),
                 TextField(
                   controller: weeklyCtrl,
-                  keyboardType: TextInputType.number,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
                   decoration: const InputDecoration(
                     labelText: 'Weekly Plan (PHP)',
                     prefixText: '₱ ',
@@ -87,6 +102,13 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                     'Virtual Envelope (record only, not a bank)',
                   ),
                 ),
+                if (errorMsg != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    errorMsg!,
+                    style: const TextStyle(color: AppColors.coral, fontSize: 12),
+                  ),
+                ],
               ],
             ),
           ),
@@ -101,11 +123,17 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                 if (nameCtrl.text.trim().isEmpty ||
                     m == null ||
                     m.centavos <= 0) {
+                  setS(() => errorMsg = 'Enter a goal name and valid target amount.');
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Enter a goal name and valid target amount.'),
+                    ),
+                  );
                   return;
                 }
                 Navigator.of(ctx).pop(true);
               },
-              child: const Text('Create'),
+              child: Text(isEdit ? 'Save Changes' : 'Create'),
             ),
           ],
         ),
@@ -119,10 +147,10 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
           .read(savingsGoalsProvider.notifier)
           .upsert(
             SavingsGoalModel(
-              id: _uuid.v4(),
+              id: existing?.id ?? _uuid.v4(),
               name: nameCtrl.text.trim(),
               targetCentavos: target.centavos,
-              savedCentavos: 0,
+              savedCentavos: existing?.savedCentavos ?? 0,
               isEmergencyFund: isEmergency,
               isEnvelope: isEnvelope,
               weeklyContributionCentavos: weekly.centavos,
@@ -137,6 +165,7 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
     required bool isDeposit,
   }) async {
     final amtCtrl = TextEditingController();
+    String? errorMsg;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -155,7 +184,9 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
             children: [
               TextField(
                 controller: amtCtrl,
-                keyboardType: TextInputType.number,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 decoration: const InputDecoration(
                   labelText: 'Amount (PHP)',
                   hintText: '0.00',
@@ -174,6 +205,13 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                     ),
                 ],
               ),
+              if (errorMsg != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  errorMsg!,
+                  style: const TextStyle(color: AppColors.coral, fontSize: 12),
+                ),
+              ],
             ],
           ),
         actions: [
@@ -184,8 +222,22 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
           FilledButton(
             onPressed: () {
               final m = Money.tryParse(amtCtrl.text);
-              if (m == null || m.centavos <= 0) return;
-              if (!isDeposit && m.centavos > goal.savedCentavos) return;
+              if (m == null || m.centavos <= 0) {
+                setS(() => errorMsg = 'Enter a positive amount.');
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Enter a positive amount.')),
+                );
+                return;
+              }
+              if (!isDeposit && m.centavos > goal.savedCentavos) {
+                setS(() => errorMsg = 'Withdrawal exceeds saved amount.');
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Withdrawal exceeds saved amount.'),
+                  ),
+                );
+                return;
+              }
               Navigator.of(ctx).pop(true);
             },
             child: const Text('Confirm'),
@@ -262,24 +314,12 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
   }
 
   Future<void> _deleteGoal(SavingsGoalModel goal) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Delete Savings Goal?'),
-        content: Text('Remove "${goal.name}" from your active goals?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
+    final confirm = await showConfirmDeleteDialog(
+      context,
+      title: 'Delete Savings Goal?',
+      message: 'Remove "${goal.name}" from your active goals?',
     );
-    if (confirm == true && mounted) {
+    if (confirm && mounted) {
       await ref.read(savingsGoalsProvider.notifier).remove(goal.id);
     }
   }
@@ -315,7 +355,7 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('SaveSnap & Virtual Envelopes')),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _openCreateGoal,
+        onPressed: () => _openGoalEditor(),
         icon: const Icon(Icons.add_rounded),
         label: const Text('New Goal'),
       ),
@@ -419,7 +459,7 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                   ),
                   const SizedBox(height: 10),
                   FilledButton.icon(
-                    onPressed: _openCreateGoal,
+                    onPressed: () => _openGoalEditor(),
                     icon: const Icon(Icons.add_rounded),
                     label: const Text('Create First Goal'),
                   ),
@@ -496,12 +536,30 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                     ),
                   ),
                   const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Weekly Savings: ₱$_simWeeklyPesos / wk',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
                   Slider(
                     min: 50,
                     max: 2000,
                     divisions: 39,
                     value: _simWeeklyPesos.toDouble(),
                     onChanged: (v) => setState(() => _simWeeklyPesos = v.round()),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Target Goal: ₱$_simTargetPesos',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                   Slider(
                     min: 500,
@@ -530,17 +588,23 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                   )
                 else
                   for (final h in history.take(10))
-                    ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(h.title),
-                      trailing: Text(
-                        h.money.format(),
-                        style: const TextStyle(
-                          color: AppColors.emerald,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+                    Builder(
+                      builder: (context) {
+                        final isOut = h.type == TransactionType.savingsTransferOut;
+                        return ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(h.title),
+                          subtitle: Text(AppStrings.formatDate(h.occurredAt)),
+                          trailing: Text(
+                            '${isOut ? '-' : '+'}${h.money.format()}',
+                            style: TextStyle(
+                              color: isOut ? AppColors.coral : AppColors.emerald,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        );
+                      },
                     ),
               ],
             ),
@@ -591,21 +655,28 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                   ),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: Text(
-                      g.name,
-                      style: Theme.of(context).textTheme.titleMedium,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          g.name,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        if (g.weeklyContributionCentavos > 0)
+                          Text(
+                            'Weekly Plan: ${AppStrings.formatPhpFromCentavos(g.weeklyContributionCentavos)}',
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: AppColors.slateMuted,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
-                  if (g.isEmergencyFund)
-                    const Chip(
-                      visualDensity: VisualDensity.compact,
-                      label: Text('Emergency'),
-                    ),
-                  if (g.isEnvelope)
-                    const Chip(
-                      visualDensity: VisualDensity.compact,
-                      label: Text('Envelope'),
-                    ),
+                  IconButton(
+                    tooltip: 'Edit goal',
+                    icon: const Icon(Icons.edit_outlined, size: 20),
+                    onPressed: () => _openGoalEditor(g),
+                  ),
                   IconButton(
                     tooltip: 'Delete goal',
                     icon: const Icon(Icons.delete_outline_rounded, size: 20),
@@ -613,8 +684,31 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                   ),
                 ],
               ),
+              if (g.isEmergencyFund || g.isEnvelope) ...[
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    if (g.isEmergencyFund)
+                      const Chip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text('Emergency'),
+                      ),
+                    if (g.isEnvelope)
+                      const Chip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text('Envelope'),
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 8),
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.spaceBetween,
                 children: [
                   Text(
                     '${AppStrings.formatPhpFromCentavos(g.savedCentavos)} / ${AppStrings.formatPhpFromCentavos(g.targetCentavos)}',
@@ -622,7 +716,6 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                       color: accent,
                     ),
                   ),
-                  const Spacer(),
                   Text(
                     '${(g.progressRatio * 100).toStringAsFixed(0)}% · Left ${AppStrings.formatPhpFromCentavos(remaining)}',
                     style: Theme.of(context).textTheme.bodySmall,

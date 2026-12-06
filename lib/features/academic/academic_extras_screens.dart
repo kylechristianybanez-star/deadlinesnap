@@ -9,6 +9,7 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/glass_card.dart';
 import '../../data/repositories/app_repositories.dart';
+import '../../data/storage/app_database.dart';
 import '../../domain/models/app_models.dart';
 
 const _uuid = Uuid();
@@ -152,25 +153,57 @@ class DeadlineRadarScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 12),
           for (int i = 0; i < 7; i++)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: GlassCard(
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      AppStrings.formatDate(today.add(Duration(days: i))),
-                      style: Theme.of(context).textTheme.titleSmall,
+            Builder(
+              builder: (context) {
+                final dayDate = today.add(Duration(days: i));
+                final dayTasks = tasks.where((t) {
+                  if (t.status == TaskStatus.completed ||
+                      t.status == TaskStatus.trashed ||
+                      t.dueDate == null) {
+                    return false;
+                  }
+                  final d = t.dueDate!;
+                  return d.year == dayDate.year &&
+                      d.month == dayDate.month &&
+                      d.day == dayDate.day;
+                }).toList();
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: GlassCard(
+                    onTap: () => context.push('/academic/tasks'),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              AppStrings.formatDate(dayDate),
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                            Chip(
+                              label: Text('${counts[i]} due'),
+                              backgroundColor: counts[i] >= 3
+                                  ? AppColors.coral.withValues(alpha: 0.2)
+                                  : AppColors.violet.withValues(alpha: 0.16),
+                            ),
+                          ],
+                        ),
+                        if (dayTasks.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          for (final t in dayTasks.take(3))
+                            Text(
+                              '• ${t.title}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                        ],
+                      ],
                     ),
-                    Chip(
-                      label: Text('${counts[i]} due'),
-                      backgroundColor: counts[i] >= 3
-                          ? AppColors.coral.withValues(alpha: 0.2)
-                          : AppColors.violet.withValues(alpha: 0.16),
-                    ),
-                  ],
-                ),
-              ),
+                  ),
+                );
+              },
             ),
         ],
       ),
@@ -251,9 +284,30 @@ class _AnnouncementVaultScreenState
           ),
           Expanded(
             child: items.isEmpty
-                ? const Center(
-                    child: Text(
-                      'No saved announcements yet. Use Snap to scan.',
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.campaign_outlined,
+                            size: 48,
+                            color: AppColors.cyan,
+                          ),
+                          const SizedBox(height: 10),
+                          const Text(
+                            'No saved announcements yet. Scan one from Snap.',
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 12),
+                          FilledButton.icon(
+                            onPressed: () => context.push('/snap/announcement'),
+                            icon: const Icon(Icons.document_scanner_rounded),
+                            label: const Text('Scan Announcement'),
+                          ),
+                        ],
+                      ),
                     ),
                   )
                 : ListView.separated(
@@ -262,6 +316,12 @@ class _AnnouncementVaultScreenState
                     separatorBuilder: (_, _) => const SizedBox(height: 10),
                     itemBuilder: (context, i) {
                       final a = items[i];
+                      final formattedDates = a.detectedDates.map((iso) {
+                        final parsed = DateTime.tryParse(iso);
+                        return parsed != null
+                            ? AppStrings.formatDate(parsed)
+                            : iso;
+                      }).toList();
                       return GlassCard(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -275,6 +335,46 @@ class _AnnouncementVaultScreenState
                                         .textTheme
                                         .titleMedium,
                                   ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Create task from notice',
+                                  icon: const Icon(
+                                    Icons.add_task_rounded,
+                                    size: 18,
+                                    color: AppColors.emerald,
+                                  ),
+                                  onPressed: () async {
+                                    final now = DateTime.now().toUtc();
+                                    final due = a.detectedDates.isNotEmpty
+                                        ? DateTime.tryParse(
+                                            a.detectedDates.first,
+                                          )
+                                        : null;
+                                    final t = TaskModel(
+                                      id: _uuid.v4(),
+                                      title: a.title,
+                                      notes: a.rawText,
+                                      dueDate: due,
+                                      sourceAnnouncementId: a.id,
+                                      createdAt: now,
+                                      updatedAt: now,
+                                    );
+                                    await ref
+                                        .read(tasksProvider.notifier)
+                                        .upsert(t);
+                                    await recordTaskHistory(ref, t, 'created');
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            'Created task "${a.title}"',
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  },
                                 ),
                                 IconButton(
                                   tooltip: 'Copy announcement',
@@ -310,9 +410,18 @@ class _AnnouncementVaultScreenState
                                   icon: const Icon(
                                     Icons.delete_outline_rounded,
                                   ),
-                                  onPressed: () => ref
-                                      .read(announcementsProvider.notifier)
-                                      .remove(a.id),
+                                  onPressed: () async {
+                                    final ok = await showConfirmDeleteDialog(
+                                      context,
+                                      title: 'Delete Announcement?',
+                                      message: 'Remove "${a.title}" from Vault?',
+                                    );
+                                    if (ok) {
+                                      await ref
+                                          .read(announcementsProvider.notifier)
+                                          .remove(a.id);
+                                    }
+                                  },
                                 ),
                               ],
                             ),
@@ -320,12 +429,13 @@ class _AnnouncementVaultScreenState
                             const SizedBox(height: 6),
                             Wrap(
                               spacing: 6,
+                              runSpacing: 6,
                               children: [
                                 Chip(label: Text(a.sourceLabel)),
-                                if (a.detectedDates.isNotEmpty)
+                                if (formattedDates.isNotEmpty)
                                   Chip(
                                     label: Text(
-                                      'Dates: ${a.detectedDates.join(', ')}',
+                                      'Dates: ${formattedDates.join(', ')}',
                                     ),
                                   ),
                               ],
@@ -351,7 +461,31 @@ class TimeMachineScreen extends ConsumerWidget {
     final entries = ref.watch(taskHistoryProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Academic Time Machine')),
+      appBar: AppBar(
+        title: const Text('Academic Time Machine'),
+        actions: [
+          if (entries.isNotEmpty)
+            IconButton(
+              tooltip: 'Clear History',
+              icon: const Icon(Icons.delete_sweep_rounded),
+              onPressed: () async {
+                final ok = await showConfirmDeleteDialog(
+                  context,
+                  title: 'Clear Time Machine Log?',
+                  message:
+                      'Remove all ${entries.length} task history snapshots? Current tasks are not deleted.',
+                  confirmLabel: 'Clear Log',
+                );
+                if (ok) {
+                  await ref
+                      .read(appDatabaseProvider)
+                      .clearStore(StorageStores.taskHistory);
+                  await ref.read(taskHistoryProvider.notifier).load();
+                }
+              },
+            ),
+        ],
+      ),
       body: entries.isEmpty
           ? const Center(
               child: Text('Task changes appear here for safe one-tap restore.'),
@@ -370,7 +504,8 @@ class TimeMachineScreen extends ConsumerWidget {
                     subtitle: Text(
                       '${AppStrings.formatDateTime(entry.recordedAt)} · Status: ${snapshot.status.name}',
                     ),
-                    trailing: FilledButton.tonal(
+                    trailing: FilledButton.tonalIcon(
+                      icon: const Icon(Icons.restore_rounded, size: 18),
                       onPressed: () async {
                         final restored = snapshot.copyWith(
                           updatedAt: DateTime.now().toUtc(),
@@ -390,7 +525,7 @@ class TimeMachineScreen extends ConsumerWidget {
                           );
                         }
                       },
-                      child: const Text('Restore'),
+                      label: const Text('Restore'),
                     ),
                   ),
                 );
@@ -418,61 +553,112 @@ class _SubjectsScreenState extends ConsumerState<SubjectsScreen> {
     );
     int colorHex = existing?.colorHex ?? AppColors.violet.toARGB32();
 
+    final palette = [
+      AppColors.violet,
+      AppColors.cyan,
+      AppColors.emerald,
+      AppColors.amber,
+      AppColors.coral,
+    ];
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(existing == null ? 'Add Subject' : 'Edit Subject'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: codeCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Code *',
-                  hintText: 'e.g., CS 101',
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: titleCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Title *',
-                  hintText: 'e.g., Data Structures',
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: profCtrl,
-                decoration: const InputDecoration(labelText: 'Instructor'),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: matCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'SmartPack Materials (comma-separated)',
-                  hintText: 'e.g., SciCal, Lab Coat, Notebook',
-                ),
-              ),
-            ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          title: FuturisticDialogHeader(
+            icon: existing == null ? Icons.folder_copy_rounded : Icons.edit_rounded,
+            title: existing == null ? 'Add Subject' : 'Edit Subject',
+            subtitle: 'Course details & SmartPack checklist',
+            accent: Color(colorHex),
           ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: codeCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Code *',
+                    hintText: 'e.g., CS 101',
+                    prefixIcon: Icon(Icons.tag_rounded),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Title *',
+                    hintText: 'e.g., Data Structures',
+                    prefixIcon: Icon(Icons.book_outlined),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: profCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Instructor',
+                    prefixIcon: Icon(Icons.person_outline_rounded),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: matCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'SmartPack Materials (comma-separated)',
+                    hintText: 'e.g., SciCal, Lab Coat, Notebook',
+                    prefixIcon: Icon(Icons.backpack_outlined),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text('Tag Color', style: Theme.of(ctx).textTheme.labelMedium),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final c in palette)
+                      GestureDetector(
+                        onTap: () => setDlg(() => colorHex = c.toARGB32()),
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: c,
+                            shape: BoxShape.circle,
+                            border: colorHex == c.toARGB32()
+                                ? Border.all(color: Colors.white, width: 2.5)
+                                : null,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              icon: const Icon(Icons.check_rounded),
+              onPressed: () {
+                if (codeCtrl.text.trim().isEmpty ||
+                    titleCtrl.text.trim().isEmpty) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(
+                      content: Text('Enter both a subject code and title.'),
+                    ),
+                  );
+                  return;
+                }
+                Navigator.of(ctx).pop(true);
+              },
+              label: const Text('Save'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (codeCtrl.text.trim().isEmpty ||
-                  titleCtrl.text.trim().isEmpty) {
-                return;
-              }
-              Navigator.of(ctx).pop(true);
-            },
-            child: const Text('Save'),
-          ),
-        ],
       ),
     );
 
@@ -516,7 +702,7 @@ class _SubjectsScreenState extends ConsumerState<SubjectsScreen> {
               child: Text('No subjects yet. Add one with SmartPack items.'),
             )
           : ListView.separated(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
               itemCount: subjects.length,
               separatorBuilder: (_, _) => const SizedBox(height: 10),
               itemBuilder: (context, i) {
@@ -542,9 +728,18 @@ class _SubjectsScreenState extends ConsumerState<SubjectsScreen> {
                           IconButton(
                             tooltip: 'Delete subject',
                             icon: const Icon(Icons.delete_outline_rounded),
-                            onPressed: () => ref
-                                .read(subjectsProvider.notifier)
-                                .remove(s.id),
+                            onPressed: () async {
+                              final ok = await showConfirmDeleteDialog(
+                                context,
+                                title: 'Delete Subject?',
+                                message: 'Remove "${s.code} · ${s.title}"?',
+                              );
+                              if (ok) {
+                                await ref
+                                    .read(subjectsProvider.notifier)
+                                    .remove(s.id);
+                              }
+                            },
                           ),
                         ],
                       ),
@@ -572,86 +767,191 @@ class _SubjectsScreenState extends ConsumerState<SubjectsScreen> {
 class SemestersScreen extends ConsumerWidget {
   const SemestersScreen({super.key});
 
+  Future<void> _openSemesterEditor(
+    BuildContext context,
+    WidgetRef ref, [
+    SemesterModel? existing,
+  ]) async {
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    var startDate = existing?.startDate ?? DateTime.now();
+    var endDate =
+        existing?.endDate ?? DateTime.now().add(const Duration(days: 120));
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          title: FuturisticDialogHeader(
+            icon: existing == null ? Icons.date_range_rounded : Icons.edit_rounded,
+            title: existing == null ? 'New Semester' : 'Edit Semester',
+            subtitle: 'Configure term dates & status',
+            accent: AppColors.cyan,
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Term Name *',
+                  hintText: 'e.g., 1st Sem AY 2026-2027',
+                  prefixIcon: Icon(Icons.school_outlined),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await showDatePicker(
+                          context: ctx,
+                          initialDate: startDate,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2035),
+                        );
+                        if (picked != null) setDlg(() => startDate = picked);
+                      },
+                      icon: const Icon(Icons.event_rounded, size: 16),
+                      label: Text('Start: ${AppStrings.formatDate(startDate)}'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await showDatePicker(
+                          context: ctx,
+                          initialDate: endDate,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2035),
+                        );
+                        if (picked != null) setDlg(() => endDate = picked);
+                      },
+                      icon: const Icon(Icons.event_available_rounded, size: 16),
+                      label: Text('End: ${AppStrings.formatDate(endDate)}'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              icon: const Icon(Icons.check_rounded),
+              onPressed: () {
+                if (nameCtrl.text.trim().isEmpty) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(content: Text('Please enter a term name.')),
+                  );
+                  return;
+                }
+                if (endDate.isBefore(startDate)) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(
+                      content: Text('End date must be after start date.'),
+                    ),
+                  );
+                  return;
+                }
+                Navigator.of(ctx).pop(true);
+              },
+              label: Text(existing == null ? 'Create' : 'Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok == true) {
+      await ref
+          .read(semestersProvider.notifier)
+          .upsert(
+            SemesterModel(
+              id: existing?.id ?? _uuid.v4(),
+              name: nameCtrl.text.trim(),
+              startDate: startDate,
+              endDate: endDate,
+              isActive: existing?.isActive ?? true,
+              isArchived: existing?.isArchived ?? false,
+              updatedAt: DateTime.now().toUtc(),
+              version: (existing?.version ?? 0) + 1,
+            ),
+          );
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final semesters = ref.watch(semestersProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('Semester Manager')),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () async {
-          final nameCtrl = TextEditingController();
-          final ok = await showDialog<bool>(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              title: const Text('New Semester'),
-              content: TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Term Name',
-                  hintText: 'e.g., 1st Sem AY 2026-2027',
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.of(ctx).pop(true),
-                  child: const Text('Create'),
-                ),
-              ],
-            ),
-          );
-          if (ok == true && nameCtrl.text.trim().isNotEmpty) {
-            final now = DateTime.now();
-            await ref
-                .read(semestersProvider.notifier)
-                .upsert(
-                  SemesterModel(
-                    id: _uuid.v4(),
-                    name: nameCtrl.text.trim(),
-                    startDate: now,
-                    endDate: now.add(const Duration(days: 120)),
-                    updatedAt: now.toUtc(),
-                  ),
-                );
-          }
-        },
+        onPressed: () => _openSemesterEditor(context, ref),
         icon: const Icon(Icons.add_rounded),
         label: const Text('Add Term'),
       ),
       body: semesters.isEmpty
           ? const Center(child: Text('No semesters recorded yet.'))
           : ListView.separated(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
               itemCount: semesters.length,
               separatorBuilder: (_, _) => const SizedBox(height: 10),
               itemBuilder: (context, i) {
                 final sem = semesters[i];
                 return GlassCard(
+                  onTap: () => _openSemesterEditor(context, ref, sem),
                   child: ListTile(
                     contentPadding: EdgeInsets.zero,
                     title: Text(sem.name),
                     subtitle: Text(
-                      '${AppStrings.formatDate(sem.startDate)} – ${AppStrings.formatDate(sem.endDate)}',
+                      '${AppStrings.formatDate(sem.startDate)} – ${AppStrings.formatDate(sem.endDate)} · ${sem.isArchived ? "Archived" : "Active"}',
                     ),
-                    trailing: Switch(
-                      value: !sem.isArchived,
-                      onChanged: (active) => ref
-                          .read(semestersProvider.notifier)
-                          .upsert(
-                            SemesterModel(
-                              id: sem.id,
-                              name: sem.name,
-                              startDate: sem.startDate,
-                              endDate: sem.endDate,
-                              isActive: active,
-                              isArchived: !active,
-                              updatedAt: DateTime.now().toUtc(),
-                              version: sem.version + 1,
-                            ),
-                          ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Switch(
+                          value: !sem.isArchived,
+                          onChanged: (active) => ref
+                              .read(semestersProvider.notifier)
+                              .upsert(
+                                SemesterModel(
+                                  id: sem.id,
+                                  name: sem.name,
+                                  startDate: sem.startDate,
+                                  endDate: sem.endDate,
+                                  isActive: active,
+                                  isArchived: !active,
+                                  updatedAt: DateTime.now().toUtc(),
+                                  version: sem.version + 1,
+                                ),
+                              ),
+                        ),
+                        IconButton(
+                          tooltip: 'Delete term',
+                          icon: const Icon(Icons.delete_outline_rounded),
+                          onPressed: () async {
+                            final ok = await showConfirmDeleteDialog(
+                              context,
+                              title: 'Delete Semester?',
+                              message: 'Remove "${sem.name}"?',
+                            );
+                            if (ok) {
+                              await ref
+                                  .read(semestersProvider.notifier)
+                                  .remove(sem.id);
+                            }
+                          },
+                        ),
+                      ],
                     ),
                   ),
                 );
@@ -697,82 +997,87 @@ class _QuickNotesScreenState extends ConsumerState<QuickNotesScreen> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          16,
-          16,
-          16 + MediaQuery.viewInsetsOf(ctx).bottom,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            FuturisticDialogHeader(
-              icon: Icons.sticky_note_2_rounded,
-              title: existing == null ? 'New Quick Note' : 'Edit Quick Note',
-              subtitle: 'Autosaves while typing · Offline storage',
-              accent: AppColors.emerald,
-            ),
-            const SizedBox(height: 10),
-            FuturisticFormSection(
-              label: 'Note Title',
-              accent: AppColors.cyan,
-              child: TextField(
-                controller: titleCtrl,
-                decoration: const InputDecoration(
-                  hintText: 'Lecture or reminder title',
-                  prefixIcon: Icon(Icons.title_rounded),
-                ),
-                onChanged: (_) => autosave(),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            16,
+            16,
+            16 + MediaQuery.viewInsetsOf(ctx).bottom,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              FuturisticDialogHeader(
+                icon: Icons.sticky_note_2_rounded,
+                title: existing == null ? 'New Quick Note' : 'Edit Quick Note',
+                subtitle: 'Autosaves while typing · Offline storage',
+                accent: AppColors.emerald,
               ),
-            ),
-            const SizedBox(height: 10),
-            FuturisticFormSection(
-              label: 'Notes',
-              accent: AppColors.emerald,
-              child: TextField(
-                controller: bodyCtrl,
-                maxLines: 6,
-                decoration: const InputDecoration(
-                  hintText: 'Lecture notes, reminders, or reviewer snippets...',
-                ),
-                onChanged: (_) => autosave(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                if (bodyCtrl.text.trim().isNotEmpty)
-                  TextButton.icon(
-                    onPressed: () {
-                      Navigator.of(ctx).pop();
-                      context.push(
-                        '/academic/reviewer',
-                        extra: {
-                          'title': titleCtrl.text.trim().isEmpty
-                              ? 'Study Note'
-                              : titleCtrl.text.trim(),
-                          'sourceText': bodyCtrl.text,
-                        },
-                      );
-                    },
-                    icon: const Icon(Icons.auto_fix_high_rounded),
-                    label: const Text('Make Reviewer'),
+              const SizedBox(height: 10),
+              FuturisticFormSection(
+                label: 'Note Title',
+                accent: AppColors.cyan,
+                child: TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(
+                    hintText: 'Lecture or reminder title',
+                    prefixIcon: Icon(Icons.title_rounded),
                   ),
-                const SizedBox(width: 8),
-                FilledButton.icon(
-                  icon: const Icon(Icons.check_rounded),
-                  onPressed: () async {
-                    await autosave();
-                    if (ctx.mounted) Navigator.of(ctx).pop();
-                  },
-                  label: const Text('Done'),
+                  onChanged: (_) => autosave(),
                 ),
-              ],
-            ),
-          ],
+              ),
+              const SizedBox(height: 10),
+              FuturisticFormSection(
+                label: 'Notes',
+                accent: AppColors.emerald,
+                child: TextField(
+                  controller: bodyCtrl,
+                  maxLines: 6,
+                  decoration: const InputDecoration(
+                    hintText: 'Lecture notes, reminders, or reviewer snippets...',
+                  ),
+                  onChanged: (_) {
+                    setSheetState(() {});
+                    autosave();
+                  },
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  if (bodyCtrl.text.trim().isNotEmpty)
+                    TextButton.icon(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        context.push(
+                          '/academic/reviewer',
+                          extra: {
+                            'title': titleCtrl.text.trim().isEmpty
+                                ? 'Study Note'
+                                : titleCtrl.text.trim(),
+                            'sourceText': bodyCtrl.text,
+                          },
+                        );
+                      },
+                      icon: const Icon(Icons.auto_fix_high_rounded),
+                      label: const Text('Make Reviewer'),
+                    ),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    icon: const Icon(Icons.check_rounded),
+                    onPressed: () async {
+                      await autosave();
+                      if (ctx.mounted) Navigator.of(ctx).pop();
+                    },
+                    label: const Text('Done'),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -899,9 +1204,18 @@ class _QuickNotesScreenState extends ConsumerState<QuickNotesScreen> {
                               IconButton(
                                 tooltip: 'Delete note',
                                 icon: const Icon(Icons.delete_outline_rounded),
-                                onPressed: () => ref
-                                    .read(quickNotesProvider.notifier)
-                                    .remove(n.id),
+                                onPressed: () async {
+                                  final ok = await showConfirmDeleteDialog(
+                                    context,
+                                    title: 'Delete Quick Note?',
+                                    message: 'Remove "${n.title}"?',
+                                  );
+                                  if (ok) {
+                                    await ref
+                                        .read(quickNotesProvider.notifier)
+                                        .remove(n.id);
+                                  }
+                                },
                               ),
                             ],
                           ),

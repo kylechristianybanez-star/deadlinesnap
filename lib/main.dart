@@ -8,6 +8,7 @@ import 'app/app_router.dart';
 import 'core/config/app_config.dart';
 import 'core/theme/app_theme.dart';
 import 'data/repositories/app_repositories.dart';
+import 'features/security/security_screens.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -83,6 +84,8 @@ class _DeadlineSnapAppState extends ConsumerState<DeadlineSnapApp> {
         GlobalCupertinoLocalizations.delegate,
       ],
       routerConfig: _router,
+      builder: (context, child) =>
+          AppLockGate(child: child ?? const SizedBox.shrink()),
     );
   }
 }

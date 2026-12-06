@@ -38,6 +38,7 @@ class _AnnouncementScannerScreenState
   bool _scanning = false;
   String? _statusMsg;
   ExtractedAnnouncementDraft? _draft;
+  DateTime? _overrideDueDate;
 
   Future<void> _pickAndScan(ImageSource source) async {
     try {
@@ -80,14 +81,29 @@ class _AnnouncementScannerScreenState
     }
   }
 
-  void _rotatePreview() {
+  Future<void> _rotatePreview() async {
     final bytes = _previewBytes;
     if (bytes == null) return;
     final decoded = img.decodeImage(bytes);
     if (decoded == null) return;
     final rotated = img.copyRotate(decoded, angle: 90);
+    final nextBytes = Uint8List.fromList(img.encodeJpg(rotated, quality: 90));
     setState(() {
-      _previewBytes = Uint8List.fromList(img.encodeJpg(rotated, quality: 90));
+      _previewBytes = nextBytes;
+      _scanning = true;
+      _statusMsg = 'Rotated 90° — re-scanning locally...';
+    });
+    final res = await _ocr.extractTextFromBytes(nextBytes);
+    if (!mounted) return;
+    setState(() {
+      _scanning = false;
+      if (res.ok && res.text.trim().isNotEmpty) {
+        _textCtrl.text = res.text;
+        _statusMsg = 'Re-scanned after rotation via ${res.engineName}.';
+        _analyzeText();
+      } else {
+        _statusMsg = 'Rotated 90°. Edit draft text below if needed.';
+      }
     });
   }
 
@@ -133,9 +149,9 @@ class _AnnouncementScannerScreenState
       id: _uuid.v4(),
       title: title,
       notes: _textCtrl.text.trim(),
-      dueDate: draft.detectedDates.isNotEmpty
-          ? draft.detectedDates.first
-          : null,
+      dueDate:
+          _overrideDueDate ??
+          (draft.detectedDates.isNotEmpty ? draft.detectedDates.first : null),
       subtasks: draft.requirements
           .map((r) => SubtaskItem(id: _uuid.v4(), title: r))
           .toList(),
@@ -166,7 +182,16 @@ class _AnnouncementScannerScreenState
   Widget build(BuildContext context) {
     final draft = _draft;
     return Scaffold(
-      appBar: AppBar(title: const Text('SmartSnap & Announcement OCR')),
+      appBar: AppBar(
+        title: const Text('SmartSnap & Announcement OCR'),
+        actions: [
+          IconButton(
+            tooltip: 'Announcement Vault',
+            onPressed: () => context.push('/academic/vault'),
+            icon: const Icon(Icons.campaign_rounded),
+          ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -194,9 +219,22 @@ class _AnnouncementScannerScreenState
                     ),
                     if (_previewBytes != null)
                       OutlinedButton.icon(
-                        onPressed: _rotatePreview,
+                        onPressed: _scanning ? null : _rotatePreview,
                         icon: const Icon(Icons.rotate_right_rounded),
                         label: const Text('Rotate 90°'),
+                      ),
+                    if (_previewBytes != null || _textCtrl.text.isNotEmpty)
+                      TextButton.icon(
+                        onPressed: () => setState(() {
+                          _previewBytes = null;
+                          _textCtrl.clear();
+                          _titleCtrl.clear();
+                          _draft = null;
+                          _overrideDueDate = null;
+                          _statusMsg = null;
+                        }),
+                        icon: const Icon(Icons.clear_rounded),
+                        label: const Text('Clear'),
                       ),
                   ],
                 ),
@@ -248,9 +286,10 @@ class _AnnouncementScannerScreenState
                   onChanged: (_) => _analyzeText(),
                 ),
                 const SizedBox(height: 10),
-                FilledButton.tonal(
+                FilledButton.tonalIcon(
                   onPressed: _analyzeText,
-                  child: const Text('Extract Dates, Amounts & Requirements'),
+                  icon: const Icon(Icons.auto_awesome_rounded),
+                  label: const Text('Extract Dates, Amounts & Requirements'),
                 ),
               ],
             ),
@@ -286,13 +325,42 @@ class _AnnouncementScannerScreenState
                   Text(
                     'Requirements (${draft.requirements.length}): ${draft.requirements.join(" | ")}',
                   ),
-                  const SizedBox(height: 10),
-                  FilledButton.icon(
-                    onPressed: _textCtrl.text.trim().isEmpty
-                        ? null
-                        : _confirmAndSave,
-                    icon: const Icon(Icons.check_rounded),
-                    label: const Text('Confirm & Save to Vault + Task'),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.event_rounded, size: 16),
+                        onPressed: () async {
+                          final picked = await showDatePicker(
+                            context: context,
+                            initialDate:
+                                _overrideDueDate ??
+                                (draft.detectedDates.isNotEmpty
+                                    ? draft.detectedDates.first
+                                    : DateTime.now()),
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime(2035),
+                          );
+                          if (picked != null) {
+                            setState(() => _overrideDueDate = picked);
+                          }
+                        },
+                        label: Text(
+                          _overrideDueDate != null
+                              ? 'Due: ${AppStrings.formatDate(_overrideDueDate!)}'
+                              : 'Pick Due Date',
+                        ),
+                      ),
+                      FilledButton.icon(
+                        onPressed: _textCtrl.text.trim().isEmpty
+                            ? null
+                            : _confirmAndSave,
+                        icon: const Icon(Icons.check_rounded),
+                        label: const Text('Confirm & Save to Vault + Task'),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -313,6 +381,8 @@ class SnapMergeScreen extends StatefulWidget {
 }
 
 class _SnapMergeScreenState extends State<SnapMergeScreen> {
+  final _ocr = createPlatformOcrAdapter();
+  final _picker = ImagePicker();
   final List<TextEditingController> _ctrls = [
     TextEditingController(),
     TextEditingController(),
@@ -325,6 +395,27 @@ class _SnapMergeScreenState extends State<SnapMergeScreen> {
       c.dispose();
     }
     super.dispose();
+  }
+
+  Future<void> _scanIntoSlot() async {
+    try {
+      final picked = await _picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 2048,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      final res = await _ocr.extractTextFromBytes(bytes, filePath: picked.path);
+      if (!mounted || !res.ok || res.text.trim().isEmpty) return;
+      setState(() {
+        final emptyIdx = _ctrls.indexWhere((c) => c.text.trim().isEmpty);
+        if (emptyIdx != -1) {
+          _ctrls[emptyIdx].text = res.text;
+        } else {
+          _ctrls.add(TextEditingController(text: res.text));
+        }
+      });
+    } catch (_) {}
   }
 
   void _addCapture() {
@@ -348,7 +439,16 @@ class _SnapMergeScreenState extends State<SnapMergeScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('SnapMerge (Deduplicate Text)')),
+      appBar: AppBar(
+        title: const Text('SnapMerge (Deduplicate Text)'),
+        actions: [
+          IconButton(
+            tooltip: 'SmartUpdate Diff Check',
+            onPressed: () => context.push('/snap/update'),
+            icon: const Icon(Icons.difference_rounded),
+          ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -429,6 +529,11 @@ class _SnapMergeScreenState extends State<SnapMergeScreen> {
                 }),
                 icon: const Icon(Icons.merge_rounded),
                 label: const Text('Merge & Deduplicate Preserving Order'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _scanIntoSlot,
+                icon: const Icon(Icons.document_scanner_rounded),
+                label: const Text('Scan Screenshot'),
               ),
               OutlinedButton.icon(
                 onPressed: _addCapture,
@@ -536,16 +641,32 @@ class _SmartUpdateScreenState extends ConsumerState<SmartUpdateScreen> {
             ),
           ),
           const SizedBox(height: 10),
-          FilledButton(
-            onPressed: () {
-              setState(() {
-                _diffs = LanguageIntelligence.detectTaskUpdates(
-                  newAnnouncementText: _ctrl.text,
-                  existingTasks: tasks,
-                );
-              });
-            },
-            child: const Text('Check Matching Tasks for Changes'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.icon(
+                icon: const Icon(Icons.difference_rounded),
+                onPressed: () {
+                  setState(() {
+                    _diffs = LanguageIntelligence.detectTaskUpdates(
+                      newAnnouncementText: _ctrl.text,
+                      existingTasks: tasks,
+                    );
+                  });
+                },
+                label: const Text('Check Matching Tasks for Changes'),
+              ),
+              if (_ctrl.text.isNotEmpty || _diffs.isNotEmpty)
+                TextButton.icon(
+                  icon: const Icon(Icons.clear_rounded),
+                  onPressed: () => setState(() {
+                    _ctrl.clear();
+                    _diffs = [];
+                  }),
+                  label: const Text('Clear'),
+                ),
+            ],
           ),
           const SizedBox(height: 12),
           if (_diffs.isEmpty)
@@ -555,7 +676,7 @@ class _SmartUpdateScreenState extends ConsumerState<SmartUpdateScreen> {
               ),
             )
           else
-            for (final d in _diffs)
+            for (int di = 0; di < _diffs.length; di++)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: GlassCard(
@@ -564,12 +685,16 @@ class _SmartUpdateScreenState extends ConsumerState<SmartUpdateScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        d.changeSummary,
+                        _diffs[di].changeSummary,
                         style: Theme.of(context).textTheme.titleSmall,
                       ),
                       const SizedBox(height: 8),
-                      FilledButton.tonal(
+                      FilledButton.tonalIcon(
+                        icon: const Icon(Icons.check_rounded),
                         onPressed: () async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          final d = _diffs[di];
+                          final prev = d.task;
                           final next = d.proposeCancel
                               ? d.task.copyWith(
                                   status: TaskStatus.archived,
@@ -583,15 +708,29 @@ class _SmartUpdateScreenState extends ConsumerState<SmartUpdateScreen> {
                                 );
                           await ref.read(tasksProvider.notifier).upsert(next);
                           await recordTaskHistory(ref, next, 'smart_update');
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Confirmed update applied.'),
+                          if (mounted) {
+                            setState(() => _diffs.removeAt(di));
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: Text('Updated "${prev.title}".'),
+                                action: SnackBarAction(
+                                  label: 'Undo',
+                                  onPressed: () async {
+                                    await ref
+                                        .read(tasksProvider.notifier)
+                                        .upsert(prev);
+                                    await recordTaskHistory(
+                                      ref,
+                                      prev,
+                                      'smart_update_undo',
+                                    );
+                                  },
+                                ),
                               ),
                             );
                           }
                         },
-                        child: const Text('Confirm & Apply Change'),
+                        label: const Text('Confirm & Apply Change'),
                       ),
                     ],
                   ),
@@ -730,7 +869,8 @@ class _SmartVoiceScreenState extends ConsumerState<SmartVoiceScreen> {
             spacing: 8,
             runSpacing: 8,
             children: [
-              FilledButton.tonal(
+              FilledButton.tonalIcon(
+                icon: const Icon(Icons.payments_rounded),
                 onPressed: _transcriptCtrl.text.trim().isEmpty
                     ? null
                     : () => showConfirmedTransactionDialog(
@@ -741,11 +881,12 @@ class _SmartVoiceScreenState extends ConsumerState<SmartVoiceScreen> {
                         initialTitle: financeDraft.title,
                         initialCategory: financeDraft.category,
                       ),
-                child: Text(
+                label: Text(
                   'Confirm as ${financeDraft.type.name} (${financeDraft.category})',
                 ),
               ),
-              OutlinedButton(
+              OutlinedButton.icon(
+                icon: const Icon(Icons.add_task_rounded),
                 onPressed: _transcriptCtrl.text.trim().isEmpty
                     ? null
                     : () async {
@@ -763,6 +904,12 @@ class _SmartVoiceScreenState extends ConsumerState<SmartVoiceScreen> {
                           updatedAt: now,
                         );
                         await ref.read(tasksProvider.notifier).upsert(t);
+                        await recordTaskHistory(
+                          ref,
+                          t,
+                          'created_from_voice',
+                        );
+                        setState(() => _transcriptCtrl.clear());
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
@@ -771,8 +918,14 @@ class _SmartVoiceScreenState extends ConsumerState<SmartVoiceScreen> {
                           );
                         }
                       },
-                child: const Text('Save as Task'),
+                label: const Text('Save as Task'),
               ),
+              if (_transcriptCtrl.text.isNotEmpty)
+                TextButton.icon(
+                  onPressed: () => setState(() => _transcriptCtrl.clear()),
+                  icon: const Icon(Icons.clear_rounded),
+                  label: const Text('Clear'),
+                ),
             ],
           ),
         ],
@@ -980,6 +1133,7 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
   final _picker = ImagePicker();
   final _rawCtrl = TextEditingController();
   Uint8List? _imageBytes;
+  bool _scanning = false;
   String _status =
       'Import a receipt or GCash/Maya screenshot. Parsed locally as an editable draft only — DeadlineSnap never accesses accounts or verifies payments.';
 
@@ -988,10 +1142,21 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
       final f = await _picker.pickImage(source: source, maxWidth: 2048);
       if (f == null) return;
       final bytes = await f.readAsBytes();
+      if (bytes.length > 15 * 1024 * 1024) {
+        if (mounted) {
+          setState(() => _status = 'Image exceeds 15 MB safety limit.');
+        }
+        return;
+      }
+      setState(() {
+        _imageBytes = bytes;
+        _scanning = true;
+        _status = 'Running local receipt OCR...';
+      });
       final res = await _ocr.extractTextFromBytes(bytes, filePath: f.path);
       if (!mounted) return;
       setState(() {
-        _imageBytes = bytes;
+        _scanning = false;
         if (res.ok) {
           _rawCtrl.text = res.text;
           _status = 'Extracted via ${res.engineName}. Confirm amounts below.';
@@ -1000,7 +1165,12 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
         }
       });
     } catch (e) {
-      if (mounted) setState(() => _status = 'Picker unavailable: $e');
+      if (mounted) {
+        setState(() {
+          _scanning = false;
+          _status = 'Picker unavailable: $e';
+        });
+      }
     }
   }
 
@@ -1009,11 +1179,16 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
     if (src == null) return;
     final decoded = img.decodeImage(src);
     if (decoded == null) return;
+    setState(() {
+      _scanning = true;
+      _status = 'Rotating 90° and re-scanning...';
+    });
     final rotated = img.copyRotate(decoded, angle: 90);
     final nextBytes = Uint8List.fromList(img.encodePng(rotated));
     final res = await _ocr.extractTextFromBytes(nextBytes);
     if (!mounted) return;
     setState(() {
+      _scanning = false;
       _imageBytes = nextBytes;
       if (res.ok && res.text.trim().isNotEmpty) {
         _rawCtrl.text = res.text;
@@ -1038,7 +1213,16 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
         : null;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Receipt & Screenshot Scanner')),
+      appBar: AppBar(
+        title: const Text('Receipt & Screenshot Scanner'),
+        actions: [
+          IconButton(
+            tooltip: 'Receipt Vault',
+            onPressed: () => context.push('/finance/receipts'),
+            icon: const Icon(Icons.receipt_long_rounded),
+          ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -1086,7 +1270,7 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
                     ),
                     if (_imageBytes != null)
                       OutlinedButton.icon(
-                        onPressed: _rotateImage,
+                        onPressed: _scanning ? null : _rotateImage,
                         icon: const Icon(Icons.rotate_right_rounded),
                         label: const Text('Rotate 90°'),
                       ),
@@ -1101,6 +1285,10 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
                       ),
                   ],
                 ),
+                if (_scanning) ...[
+                  const SizedBox(height: 10),
+                  const LinearProgressIndicator(),
+                ],
                 if (_imageBytes != null) ...[
                   const SizedBox(height: 12),
                   ClipRRect(

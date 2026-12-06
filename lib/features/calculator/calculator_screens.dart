@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/l10n/app_strings.dart';
@@ -82,7 +84,12 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
-          title: const Text('Add Result to Savings Goal'),
+          title: const FuturisticDialogHeader(
+            icon: Icons.savings_rounded,
+            title: 'Add Result to Savings Goal',
+            subtitle: 'Record a manual deposit to SaveSnap',
+            accent: AppColors.emerald,
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -141,6 +148,15 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
               updatedAt: now,
             ),
           );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Added ${AppStrings.formatPhpFromCentavos(centavos)} to ${selected.name}.',
+            ),
+          ),
+        );
+      }
     }
   }
 
@@ -245,6 +261,38 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                ChoiceChip(
+                  avatar: const Icon(Icons.calculate_rounded, size: 16),
+                  label: const Text('Standard / Sci'),
+                  selected: true,
+                  onSelected: (_) {},
+                ),
+                const SizedBox(width: 8),
+                ActionChip(
+                  avatar: const Icon(Icons.swap_horiz_rounded, size: 16),
+                  label: const Text('Unit Converter'),
+                  onPressed: () => context.push('/calculator/units'),
+                ),
+                const SizedBox(width: 8),
+                ActionChip(
+                  avatar: const Icon(Icons.percent_rounded, size: 16),
+                  label: const Text('Percentage'),
+                  onPressed: () => context.push('/calculator/percent'),
+                ),
+                const SizedBox(width: 8),
+                ActionChip(
+                  avatar: const Icon(Icons.group_work_rounded, size: 16),
+                  label: const Text('Bill Split'),
+                  onPressed: () => context.push('/calculator/split'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
           AnimatedReveal(
             index: 0,
             enabled: animate,
@@ -525,14 +573,25 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
                       'Calculation History (${_history.length})',
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
-                    TextButton(
-                      onPressed: () async {
-                        await ref
-                            .read(appDatabaseProvider)
-                            .clearStore(StorageStores.calcHistory);
-                        await _loadHistory();
-                      },
-                      child: const Text('Clear'),
+                    TextButton.icon(
+                      onPressed: _history.isEmpty
+                          ? null
+                          : () async {
+                              final ok = await showConfirmDeleteDialog(
+                                context,
+                                title: 'Clear Calculation History?',
+                                message:
+                                    'Delete all ${_history.length} saved expressions?',
+                                confirmLabel: 'Clear',
+                              );
+                              if (!ok) return;
+                              await ref
+                                  .read(appDatabaseProvider)
+                                  .clearStore(StorageStores.calcHistory);
+                              await _loadHistory();
+                            },
+                      icon: const Icon(Icons.delete_sweep_rounded, size: 18),
+                      label: const Text('Clear'),
                     ),
                   ],
                 ),
@@ -631,14 +690,15 @@ class _CalcKey {
 }
 
 /// #70 Unit Converter.
-class UnitConverterScreen extends StatefulWidget {
+class UnitConverterScreen extends ConsumerStatefulWidget {
   const UnitConverterScreen({super.key});
 
   @override
-  State<UnitConverterScreen> createState() => _UnitConverterScreenState();
+  ConsumerState<UnitConverterScreen> createState() =>
+      _UnitConverterScreenState();
 }
 
-class _UnitConverterScreenState extends State<UnitConverterScreen> {
+class _UnitConverterScreenState extends ConsumerState<UnitConverterScreen> {
   String _category = 'Length';
   String _from = 'km';
   String _to = 'm';
@@ -656,6 +716,7 @@ class _UnitConverterScreenState extends State<UnitConverterScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final animate = !ref.watch(preferencesProvider).performanceMode;
     final categories = [
       ...UnitConverterEngine.linearFactorsToBase.keys,
       'Temperature',
@@ -667,12 +728,48 @@ class _UnitConverterScreenState extends State<UnitConverterScreen> {
       toUnit: _to,
       value: val,
     );
+    final formatted = '${out.toStringAsFixed(4)} $_to';
 
     return Scaffold(
       appBar: AppBar(title: const Text('Unit Converter')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          AnimatedReveal(
+            index: 0,
+            enabled: animate,
+            child: FuturisticHeroBanner(
+              colors: const [
+                Color(0xFF0E7490),
+                Color(0xFF1D4ED8),
+                Color(0xFF312E81),
+              ],
+              child: Row(
+                children: [
+                  const Icon(Icons.swap_horiz_rounded, color: AppColors.cyan),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '= $formatted',
+                          style: Theme.of(context).textTheme.headlineSmall
+                              ?.copyWith(color: Colors.white),
+                        ),
+                        Text(
+                          '$_category · $val $_from -> $_to',
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(color: Colors.white70),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
           GlassCard(
             child: Column(
               children: [
@@ -694,7 +791,10 @@ class _UnitConverterScreenState extends State<UnitConverterScreen> {
                 const SizedBox(height: 10),
                 TextField(
                   controller: _valCtrl,
-                  keyboardType: TextInputType.number,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                    signed: true,
+                  ),
                   decoration: const InputDecoration(labelText: 'Value'),
                   onChanged: (_) => setState(() {}),
                 ),
@@ -713,7 +813,15 @@ class _UnitConverterScreenState extends State<UnitConverterScreen> {
                         onChanged: (v) => setState(() => _from = v ?? _from),
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    IconButton(
+                      tooltip: 'Swap units',
+                      icon: const Icon(Icons.swap_horiz_rounded),
+                      onPressed: () => setState(() {
+                        final tmp = _from;
+                        _from = _to;
+                        _to = tmp;
+                      }),
+                    ),
                     Expanded(
                       child: DropdownButtonFormField<String>(
                         initialValue: _to,
@@ -729,9 +837,26 @@ class _UnitConverterScreenState extends State<UnitConverterScreen> {
                   ],
                 ),
                 const SizedBox(height: 14),
-                Text(
-                  '= ${out.toStringAsFixed(4)} $_to',
-                  style: Theme.of(context).textTheme.headlineSmall,
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '= $formatted',
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: formatted));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Copied $formatted')),
+                        );
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 18),
+                      label: const Text('Copy Result'),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -743,16 +868,16 @@ class _UnitConverterScreenState extends State<UnitConverterScreen> {
 }
 
 /// #71 Percentage Calculator.
-class PercentageCalculatorScreen extends StatefulWidget {
+class PercentageCalculatorScreen extends ConsumerStatefulWidget {
   const PercentageCalculatorScreen({super.key});
 
   @override
-  State<PercentageCalculatorScreen> createState() =>
+  ConsumerState<PercentageCalculatorScreen> createState() =>
       _PercentageCalculatorScreenState();
 }
 
 class _PercentageCalculatorScreenState
-    extends State<PercentageCalculatorScreen> {
+    extends ConsumerState<PercentageCalculatorScreen> {
   final _aCtrl = TextEditingController(text: '20');
   final _bCtrl = TextEditingController(text: '500');
   String _mode = 'of'; // of, isWhatPct, change, reverseDiscount
@@ -764,11 +889,20 @@ class _PercentageCalculatorScreenState
     super.dispose();
   }
 
+  (String, String) get _labels => switch (_mode) {
+    'isWhatPct' => ('Part (A)', 'Whole (B)'),
+    'change' => ('Initial Value (A)', 'New Value (B)'),
+    'reverseDiscount' => ('Discount % (A)', 'Final Price (B)'),
+    _ => ('Percent % (A)', 'Base Amount (B)'),
+  };
+
   @override
   Widget build(BuildContext context) {
+    final animate = !ref.watch(preferencesProvider).performanceMode;
     final a = double.tryParse(_aCtrl.text.trim()) ?? 0;
     final b = double.tryParse(_bCtrl.text.trim()) ?? 0;
     String resultText;
+    double? ledgerAmount;
     switch (_mode) {
       case 'isWhatPct':
         resultText = b == 0
@@ -780,19 +914,55 @@ class _PercentageCalculatorScreenState
             : '${(((b - a) / a) * 100).toStringAsFixed(2)}%';
       case 'reverseDiscount':
         final denom = 1 - (a / 100);
-        resultText = denom <= 0
-            ? 'Invalid discount %'
-            : 'Original: ${(b / denom).toStringAsFixed(2)}';
+        if (denom <= 0) {
+          resultText = 'Invalid discount %';
+        } else {
+          final orig = b / denom;
+          ledgerAmount = orig;
+          resultText = 'Original: ${orig.toStringAsFixed(2)}';
+        }
       case 'of':
       default:
-        resultText = ((a / 100) * b).toStringAsFixed(2);
+        final val = (a / 100) * b;
+        ledgerAmount = val;
+        resultText = val.toStringAsFixed(2);
     }
+    final (labelA, labelB) = _labels;
+    final int? ledgerCentavos = ledgerAmount != null && ledgerAmount > 0
+        ? (ledgerAmount * 100).round().clamp(1, Money.maxCentavos)
+        : null;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Percentage Calculator')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          AnimatedReveal(
+            index: 0,
+            enabled: animate,
+            child: FuturisticHeroBanner(
+              colors: const [
+                Color(0xFF4C1D95),
+                Color(0xFF6D28D9),
+                Color(0xFF1D4ED8),
+              ],
+              child: Row(
+                children: [
+                  const Icon(Icons.percent_rounded, color: AppColors.cyan),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      resultText,
+                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
           GlassCard(
             child: Column(
               children: [
@@ -824,21 +994,53 @@ class _PercentageCalculatorScreenState
                 const SizedBox(height: 10),
                 TextField(
                   controller: _aCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'A'),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: InputDecoration(labelText: labelA),
                   onChanged: (_) => setState(() {}),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: _bCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'B'),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: InputDecoration(labelText: labelB),
                   onChanged: (_) => setState(() {}),
                 ),
                 const SizedBox(height: 14),
                 Text(
                   resultText,
                   style: Theme.of(context).textTheme.headlineSmall,
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: resultText));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Copied $resultText')),
+                        );
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 18),
+                      label: const Text('Copy Result'),
+                    ),
+                    if (ledgerCentavos != null)
+                      FilledButton.icon(
+                        onPressed: () => showConfirmedTransactionDialog(
+                          context: context,
+                          ref: ref,
+                          initialCentavos: ledgerCentavos,
+                          initialTitle: 'Percentage calculation',
+                        ),
+                        icon: const Icon(Icons.receipt_long_rounded, size: 18),
+                        label: const Text('Log to Ledger'),
+                      ),
+                  ],
                 ),
               ],
             ),
@@ -850,14 +1052,14 @@ class _PercentageCalculatorScreenState
 }
 
 /// #77 Expense Split Calculator — exact centavo allocation & remainder handling.
-class ExpenseSplitScreen extends StatefulWidget {
+class ExpenseSplitScreen extends ConsumerStatefulWidget {
   const ExpenseSplitScreen({super.key});
 
   @override
-  State<ExpenseSplitScreen> createState() => _ExpenseSplitScreenState();
+  ConsumerState<ExpenseSplitScreen> createState() => _ExpenseSplitScreenState();
 }
 
-class _ExpenseSplitScreenState extends State<ExpenseSplitScreen> {
+class _ExpenseSplitScreenState extends ConsumerState<ExpenseSplitScreen> {
   final _totalCtrl = TextEditingController(text: '100.00');
   int _people = 3;
 
@@ -869,6 +1071,7 @@ class _ExpenseSplitScreenState extends State<ExpenseSplitScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final animate = !ref.watch(preferencesProvider).performanceMode;
     final m = Money.tryParse(_totalCtrl.text);
     final shares = m != null && m.centavos >= 0
         ? ExpenseSplitCalculator.splitEqual(
@@ -882,6 +1085,43 @@ class _ExpenseSplitScreenState extends State<ExpenseSplitScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          AnimatedReveal(
+            index: 0,
+            enabled: animate,
+            child: FuturisticHeroBanner(
+              colors: const [
+                Color(0xFF065F46),
+                Color(0xFF0E7490),
+                Color(0xFF1D4ED8),
+              ],
+              child: Row(
+                children: [
+                  const Icon(Icons.group_work_rounded, color: AppColors.emerald),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          shares.isEmpty
+                              ? '₱0.00 / person'
+                              : '${AppStrings.formatPhpFromCentavos(shares.first)} / person',
+                          style: Theme.of(context).textTheme.headlineSmall
+                              ?.copyWith(color: Colors.white),
+                        ),
+                        Text(
+                          'Splitting across $_people people with exact centavo accuracy',
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(color: Colors.white70),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
           GlassCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -892,8 +1132,13 @@ class _ExpenseSplitScreenState extends State<ExpenseSplitScreen> {
                 const SizedBox(height: 10),
                 TextField(
                   controller: _totalCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Total (PHP)'),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Total (PHP)',
+                    prefixText: '₱ ',
+                  ),
                   onChanged: (_) => setState(() {}),
                 ),
                 const SizedBox(height: 10),
@@ -916,7 +1161,7 @@ class _ExpenseSplitScreenState extends State<ExpenseSplitScreen> {
                   Text(
                     'Person ${i + 1}: ${AppStrings.formatPhpFromCentavos(shares[i])}',
                   ),
-                if (shares.isNotEmpty)
+                if (shares.isNotEmpty) ...[
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: Text(
@@ -924,6 +1169,36 @@ class _ExpenseSplitScreenState extends State<ExpenseSplitScreen> {
                       style: const TextStyle(color: AppColors.emerald),
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          final summary = [
+                            'Expense Split (${m?.format() ?? _totalCtrl.text} / $_people people)',
+                            for (int i = 0; i < shares.length; i++)
+                              'Person ${i + 1}: ${AppStrings.formatPhpFromCentavos(shares[i])}',
+                          ].join('\n');
+                          Share.share(summary);
+                        },
+                        icon: const Icon(Icons.share_rounded, size: 18),
+                        label: const Text('Share Split'),
+                      ),
+                      FilledButton.icon(
+                        onPressed: () => showConfirmedTransactionDialog(
+                          context: context,
+                          ref: ref,
+                          initialCentavos: shares.first,
+                          initialTitle: 'Split bill share (1/$_people)',
+                        ),
+                        icon: const Icon(Icons.receipt_long_rounded, size: 18),
+                        label: const Text('Log My Share'),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
