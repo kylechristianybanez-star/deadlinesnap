@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -742,6 +744,42 @@ class _SmartUpdateScreenState extends ConsumerState<SmartUpdateScreen> {
   }
 }
 
+Future<bool> _ensureVoiceConsent(BuildContext context, WidgetRef ref) async {
+  final prefs = ref.read(preferencesProvider);
+  if (prefs.voiceOnlineConsent) return true;
+  final agree = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+      title: const FuturisticDialogHeader(
+        icon: Icons.mic_rounded,
+        title: 'Voice Processing Disclosure',
+        subtitle: 'Microphone & OS/Browser Speech Service',
+        accent: AppColors.cyan,
+      ),
+      content: const Text(
+        'Speech recognition uses your device or browser speech service, which may process audio online depending on your OS/browser. You can always type instead. Allow microphone speech input?',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: const Text('Type Instead'),
+        ),
+        FilledButton.icon(
+          onPressed: () => Navigator.of(ctx).pop(true),
+          icon: const Icon(Icons.mic_rounded, size: 18),
+          label: const Text('Allow Mic'),
+        ),
+      ],
+    ),
+  );
+  if (agree != true) return false;
+  await ref
+      .read(preferencesProvider.notifier)
+      .update(prefs.copyWith(voiceOnlineConsent: true));
+  return true;
+}
+
 /// #6 SmartVoice & #47 VoiceFinance (consent-gated mic + typing fallback).
 class SmartVoiceScreen extends ConsumerStatefulWidget {
   const SmartVoiceScreen({super.key});
@@ -750,68 +788,158 @@ class SmartVoiceScreen extends ConsumerStatefulWidget {
   ConsumerState<SmartVoiceScreen> createState() => _SmartVoiceScreenState();
 }
 
-class _SmartVoiceScreenState extends ConsumerState<SmartVoiceScreen> {
+class _SmartVoiceScreenState extends ConsumerState<SmartVoiceScreen>
+    with SingleTickerProviderStateMixin {
   final _speech = SpeechAdapter();
   final _transcriptCtrl = TextEditingController();
+  late final AnimationController _pulseCtrl;
+
   bool _recording = false;
   String? _status;
+  String? _errorText;
+  String _localeId = 'en-US';
+  double _soundLevel = 0.0;
+  String _basePrefix = '';
+  String _liveHeard = '';
+
+  static const _locales = [
+    ('en-US', 'English (US)'),
+    ('en-PH', 'English (PH)'),
+    ('fil-PH', 'Taglish / FIL'),
+  ];
+
+  static const _quickSamples = [
+    'Gumastos ng 120 sa lunch',
+    'Submit research paper bukas',
+    'Received 500 allowance',
+    'Printing 85 pesos',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    );
+  }
+
+  void _stopPulse() {
+    if (_pulseCtrl.isAnimating) {
+      _pulseCtrl.stop();
+    }
+    _pulseCtrl.reset();
+    _soundLevel = 0.0;
+  }
 
   Future<void> _toggleMic() async {
     if (_recording) {
       await _speech.stopListening();
-      setState(() => _recording = false);
+      if (!mounted) return;
+      _stopPulse();
+      setState(() {
+        _recording = false;
+        _status = _transcriptCtrl.text.trim().isNotEmpty
+            ? 'Captured speech draft.'
+            : 'Recording stopped.';
+      });
       return;
     }
 
-    final prefs = ref.read(preferencesProvider);
-    if (!prefs.voiceOnlineConsent) {
-      final agree = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Voice Processing Disclosure'),
-          content: const Text(
-            'Speech recognition relies on your device or browser speech service, which may process audio online depending on your OS/browser. You can always type instead. Allow microphone speech input?',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Type Instead'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Allow'),
-            ),
-          ],
-        ),
-      );
-      if (agree != true || !mounted) return;
-      await ref
-          .read(preferencesProvider.notifier)
-          .update(prefs.copyWith(voiceOnlineConsent: true));
-    }
+    final consented = await _ensureVoiceConsent(context, ref);
+    if (!consented || !mounted) return;
 
     try {
+      _basePrefix = _transcriptCtrl.text.trim();
+      _pulseCtrl.repeat();
       setState(() {
         _recording = true;
-        _status = 'Listening...';
+        _errorText = null;
+        _liveHeard = '';
+        _soundLevel = 0.25;
+        _status = 'Listening... speak clearly';
       });
       await _speech.startListening(
+        localeId: _localeId,
         onResult: (text, finalResult) {
           if (!mounted) return;
-          setState(() {
-            _transcriptCtrl.text = text;
+          final heard = text.trim();
+          if (heard.isEmpty && _liveHeard.isNotEmpty) {
             if (finalResult) {
-              _recording = false;
-              _status = 'Captured speech draft.';
+              _stopPulse();
+              setState(() {
+                _recording = false;
+                _status = 'Captured speech draft.';
+              });
             }
+            return;
+          }
+          final combined = _basePrefix.isEmpty
+              ? heard
+              : (heard.isEmpty ? _basePrefix : '$_basePrefix $heard');
+          setState(() {
+            _liveHeard = heard;
+            if (combined.isNotEmpty) {
+              _transcriptCtrl.value = TextEditingValue(
+                text: combined,
+                selection: TextSelection.collapsed(offset: combined.length),
+              );
+            }
+            if (finalResult) {
+              _stopPulse();
+              _recording = false;
+              _status = combined.isNotEmpty
+                  ? 'Captured speech draft.'
+                  : 'No speech captured — try again or type below.';
+            }
+          });
+        },
+        onSoundLevelChange: (level) {
+          if (!mounted || !_recording) return;
+          final normalized = ((level + 2.0) / 12.0).clamp(0.08, 1.0);
+          setState(() => _soundLevel = normalized);
+        },
+        onStatus: (status) {
+          if (!mounted) return;
+          if (status == 'listening') {
+            setState(() {
+              _recording = true;
+              _status = 'Listening... speak clearly';
+            });
+          } else if (status == 'done' ||
+              status == 'doneNoResult' ||
+              status == 'notListening') {
+            _stopPulse();
+            setState(() {
+              _recording = false;
+              if (_errorText == null) {
+                _status = _transcriptCtrl.text.trim().isNotEmpty
+                    ? 'Captured speech draft.'
+                    : 'No speech captured — speak closer to mic or type below.';
+              }
+            });
+          }
+        },
+        onError: (friendly, raw) {
+          if (!mounted) return;
+          _stopPulse();
+          setState(() {
+            _recording = false;
+            _errorText = friendly;
+            _status = friendly;
           });
         },
       );
     } catch (e) {
       if (mounted) {
+        _stopPulse();
+        final msg = e is StateError
+            ? e.message
+            : SpeechAdapter.formatFriendlyError('$e');
         setState(() {
           _recording = false;
-          _status = '$e';
+          _errorText = msg;
+          _status = msg;
         });
       }
     }
@@ -820,113 +948,597 @@ class _SmartVoiceScreenState extends ConsumerState<SmartVoiceScreen> {
   @override
   void dispose() {
     _speech.stopListening();
+    _pulseCtrl.dispose();
     _transcriptCtrl.dispose();
     super.dispose();
   }
 
+  Widget _buildEqualizer(BuildContext context, bool animate) {
+    return SizedBox(
+      height: 38,
+      child: AnimatedBuilder(
+        animation: _pulseCtrl,
+        builder: (context, _) {
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              for (int i = 0; i < 16; i++)
+                Builder(
+                  builder: (context) {
+                    final wave = _recording && animate
+                        ? (0.5 +
+                                  0.5 *
+                                      math.sin(
+                                        (_pulseCtrl.value * 2 * math.pi) +
+                                            i * 0.55,
+                                      )) *
+                              (0.35 + _soundLevel * 0.65)
+                        : (_recording ? 0.45 : 0.14);
+                    final barHeight = 6.0 + (28.0 * wave.clamp(0.1, 1.0));
+                    return Container(
+                      width: 5,
+                      height: barHeight,
+                      margin: const EdgeInsets.symmetric(horizontal: 2.5),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(999),
+                        gradient: LinearGradient(
+                          begin: Alignment.bottomCenter,
+                          end: Alignment.topCenter,
+                          colors: _recording
+                              ? const [AppColors.violet, AppColors.cyan]
+                              : [
+                                  AppColors.slateMuted.withValues(alpha: 0.35),
+                                  AppColors.cyan.withValues(alpha: 0.45),
+                                ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final animate = !ref.watch(preferencesProvider).performanceMode;
+    final hasText = _transcriptCtrl.text.trim().isNotEmpty;
     final financeDraft = LanguageIntelligence.parseVoiceFinanceDraft(
       _transcriptCtrl.text,
     );
+    final taskDraft = LanguageIntelligence.parseAnnouncement(
+      _transcriptCtrl.text,
+    );
+
+    final statusPillColor = _errorText != null
+        ? AppColors.coral
+        : (_recording ? AppColors.emerald : AppColors.cyan);
+    final statusPillLabel = _errorText != null
+        ? 'MIC ISSUE'
+        : (_recording ? 'LIVE LISTENING' : 'READY');
 
     return Scaffold(
       appBar: AppBar(title: const Text('SmartVoice & VoiceFinance')),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
         children: [
-          GlassCard(
-            child: Column(
-              children: [
-                IconButton.filled(
-                  iconSize: 38,
-                  onPressed: _toggleMic,
-                  icon: Icon(
-                    _recording ? Icons.stop_rounded : Icons.mic_rounded,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _recording
-                      ? 'Recording active — tap Stop when done'
-                      : (_status ?? 'Tap Mic or type in English/Taglish below'),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _transcriptCtrl,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'Spoken / Typed Draft',
-                    hintText: 'e.g., "Gumastos ng 120 sa lunch" or "Submit essay bukas"',
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
+          AnimatedReveal(
+            index: 0,
+            enabled: animate,
+            child: FuturisticHeroBanner(
+              colors: const [
+                Color(0xFF1E1B4B),
+                Color(0xFF0E7490),
+                Color(0xFF312E81),
               ],
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.graphic_eq_rounded,
+                        color: AppColors.cyan,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'NEURAL VOICE CAPTURE · SMARTVOICE',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: AppColors.cyan,
+                                letterSpacing: 1.2,
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: statusPillColor.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: statusPillColor.withValues(alpha: 0.7),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.circle,
+                              size: 8,
+                              color: statusPillColor,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              statusPillLabel,
+                              style: TextStyle(
+                                color: statusPillColor,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.6,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Speak Naturally in English or Taglish',
+                    style: Theme.of(
+                      context,
+                    ).textTheme.titleLarge?.copyWith(color: Colors.white),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (final loc in _locales)
+                        ChoiceChip(
+                          avatar: Icon(
+                            Icons.translate_rounded,
+                            size: 15,
+                            color: _localeId == loc.$1
+                                ? AppColors.deepSpace
+                                : AppColors.cyan,
+                          ),
+                          label: Text(loc.$2),
+                          selected: _localeId == loc.$1,
+                          onSelected: _recording
+                              ? null
+                              : (_) => setState(() => _localeId = loc.$1),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              FilledButton.tonalIcon(
-                icon: const Icon(Icons.payments_rounded),
-                onPressed: _transcriptCtrl.text.trim().isEmpty
-                    ? null
-                    : () => showConfirmedTransactionDialog(
-                        context: context,
-                        ref: ref,
-                        initialType: financeDraft.type,
-                        initialCentavos: financeDraft.centavos,
-                        initialTitle: financeDraft.title,
-                        initialCategory: financeDraft.category,
-                      ),
-                label: Text(
-                  'Confirm as ${financeDraft.type.name} (${financeDraft.category})',
-                ),
-              ),
-              OutlinedButton.icon(
-                icon: const Icon(Icons.add_task_rounded),
-                onPressed: _transcriptCtrl.text.trim().isEmpty
-                    ? null
-                    : () async {
-                        final parsed = LanguageIntelligence.parseAnnouncement(
-                          _transcriptCtrl.text,
-                        );
-                        final now = DateTime.now().toUtc();
-                        final t = TaskModel(
-                          id: _uuid.v4(),
-                          title: parsed.suggestedTitle,
-                          dueDate: parsed.detectedDates.isNotEmpty
-                              ? parsed.detectedDates.first
-                              : null,
-                          createdAt: now,
-                          updatedAt: now,
-                        );
-                        await ref.read(tasksProvider.notifier).upsert(t);
-                        await recordTaskHistory(
-                          ref,
-                          t,
-                          'created_from_voice',
-                        );
-                        setState(() => _transcriptCtrl.clear());
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Task saved from voice!'),
+          AnimatedReveal(
+            index: 1,
+            enabled: animate,
+            child: GlassCard(
+              borderColor: _recording
+                  ? AppColors.cyan.withValues(alpha: 0.75)
+                  : AppColors.violet.withValues(alpha: 0.35),
+              glowColor: _recording ? AppColors.cyan : AppColors.violet,
+              child: Column(
+                children: [
+                  SizedBox(
+                    height: 128,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        if (_recording && animate)
+                          AnimatedBuilder(
+                            animation: _pulseCtrl,
+                            builder: (context, _) {
+                              final t1 = _pulseCtrl.value;
+                              final t2 = (_pulseCtrl.value + 0.5) % 1.0;
+                              return Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  Transform.scale(
+                                    scale: 0.95 + (t1 * 0.65),
+                                    child: Container(
+                                      width: 82,
+                                      height: 82,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: AppColors.cyan.withValues(
+                                            alpha: (1 - t1) * 0.65,
+                                          ),
+                                          width: 2.2,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  Transform.scale(
+                                    scale: 0.95 + (t2 * 0.65),
+                                    child: Container(
+                                      width: 82,
+                                      height: 82,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: AppColors.violet.withValues(
+                                            alpha: (1 - t2) * 0.55,
+                                          ),
+                                          width: 1.8,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                        AnimatedScale(
+                          scale: _recording ? 1.08 : 1.0,
+                          duration: const Duration(milliseconds: 220),
+                          child: Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              customBorder: const CircleBorder(),
+                              onTap: _toggleMic,
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 240),
+                                width: 80,
+                                height: 80,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                    colors: _recording
+                                        ? const [
+                                            AppColors.coral,
+                                            AppColors.violet,
+                                          ]
+                                        : const [
+                                            AppColors.cyan,
+                                            AppColors.violet,
+                                          ],
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color:
+                                          (_recording
+                                                  ? AppColors.coral
+                                                  : AppColors.cyan)
+                                              .withValues(alpha: 0.45),
+                                      blurRadius: _recording ? 28 : 16,
+                                      spreadRadius: _recording ? 3 : 0,
+                                    ),
+                                  ],
+                                ),
+                                child: Icon(
+                                  _recording
+                                      ? Icons.stop_rounded
+                                      : Icons.mic_rounded,
+                                  size: 38,
+                                  color: Colors.white,
+                                ),
+                              ),
                             ),
-                          );
-                        }
-                      },
-                label: const Text('Save as Task'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  _buildEqualizer(context, animate),
+                  const SizedBox(height: 10),
+                  Text(
+                    _recording
+                        ? 'Listening active — speak cleanly, then tap Stop'
+                        : (_status ??
+                              'Tap the holographic mic orb or type below'),
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: _recording ? AppColors.cyan : null,
+                      fontWeight: _recording
+                          ? FontWeight.w600
+                          : FontWeight.normal,
+                    ),
+                  ),
+                  if (_errorText != null) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppColors.coral.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: AppColors.coral.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.error_outline_rounded,
+                            color: AppColors.coral,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _errorText!,
+                              style: const TextStyle(
+                                color: AppColors.coral,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
               ),
-              if (_transcriptCtrl.text.isNotEmpty)
-                TextButton.icon(
-                  onPressed: () => setState(() => _transcriptCtrl.clear()),
-                  icon: const Icon(Icons.clear_rounded),
-                  label: const Text('Clear'),
-                ),
-            ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          AnimatedReveal(
+            index: 2,
+            enabled: animate,
+            child: GlassCard(
+              borderColor: (_recording || _liveHeard.isNotEmpty)
+                  ? AppColors.cyan.withValues(alpha: 0.65)
+                  : null,
+              glowColor: AppColors.cyan,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.subtitles_rounded,
+                        size: 18,
+                        color: AppColors.cyan,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Transcript HUD',
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                      ),
+                      if (hasText) ...[
+                        IconButton(
+                          tooltip: 'Copy transcript',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.copy_rounded, size: 18),
+                          onPressed: () {
+                            Clipboard.setData(
+                              ClipboardData(text: _transcriptCtrl.text),
+                            );
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Transcript copied.'),
+                              ),
+                            );
+                          },
+                        ),
+                        IconButton(
+                          tooltip: 'Clear transcript',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.clear_rounded, size: 18),
+                          onPressed: () => setState(() {
+                            _transcriptCtrl.clear();
+                            _liveHeard = '';
+                            _basePrefix = '';
+                            _errorText = null;
+                          }),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (_recording || _liveHeard.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppColors.cyan.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: AppColors.cyan.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _recording
+                                ? 'LIVE RECOGNIZED STREAM'
+                                : 'LAST CAPTURED VOICE STREAM',
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.0,
+                              color: AppColors.cyan,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            _liveHeard.isNotEmpty
+                                ? _liveHeard
+                                : 'Waiting for spoken words...',
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(
+                                  fontFamily: 'monospace',
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _transcriptCtrl,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      labelText: 'Spoken / Typed Draft',
+                      hintText:
+                          'e.g., "Gumastos ng 120 sa lunch" or "Submit essay bukas"',
+                      prefixIcon: Icon(Icons.record_voice_over_rounded),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final sample in _quickSamples)
+                        ActionChip(
+                          avatar: const Icon(Icons.bolt_rounded, size: 15),
+                          label: Text(sample),
+                          onPressed: () => setState(() {
+                            _transcriptCtrl.value = TextEditingValue(
+                              text: sample,
+                              selection: TextSelection.collapsed(
+                                offset: sample.length,
+                              ),
+                            );
+                            _liveHeard = sample;
+                            _errorText = null;
+                          }),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            child: !hasText
+                ? const SizedBox.shrink()
+                : GlassCard(
+                    key: const ValueKey('voice_parser_preview'),
+                    borderColor: AppColors.emerald.withValues(alpha: 0.45),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.auto_awesome_rounded,
+                              size: 18,
+                              color: AppColors.emerald,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Instant Structured Preview',
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            Chip(
+                              avatar: const Icon(
+                                Icons.payments_rounded,
+                                size: 16,
+                                color: AppColors.emerald,
+                              ),
+                              label: Text(
+                                '${financeDraft.type.name.toUpperCase()} · ${financeDraft.centavos != null ? AppStrings.formatPhpFromCentavos(financeDraft.centavos!) : 'No amount'} · ${financeDraft.category}',
+                              ),
+                            ),
+                            Chip(
+                              avatar: const Icon(
+                                Icons.task_alt_rounded,
+                                size: 16,
+                                color: AppColors.cyan,
+                              ),
+                              label: Text(
+                                'Task: ${taskDraft.suggestedTitle}${taskDraft.detectedDates.isNotEmpty ? ' · ${AppStrings.formatDate(taskDraft.detectedDates.first)}' : ''}',
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            FilledButton.tonalIcon(
+                              icon: const Icon(Icons.payments_rounded),
+                              onPressed: () => showConfirmedTransactionDialog(
+                                context: context,
+                                ref: ref,
+                                initialType: financeDraft.type,
+                                initialCentavos: financeDraft.centavos,
+                                initialTitle: financeDraft.title,
+                                initialCategory: financeDraft.category,
+                              ),
+                              label: Text(
+                                'Confirm as ${financeDraft.type.name} (${financeDraft.category})',
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.add_task_rounded),
+                              onPressed: () async {
+                                final messenger = ScaffoldMessenger.of(context);
+                                final now = DateTime.now().toUtc();
+                                final t = TaskModel(
+                                  id: _uuid.v4(),
+                                  title: taskDraft.suggestedTitle,
+                                  dueDate: taskDraft.detectedDates.isNotEmpty
+                                      ? taskDraft.detectedDates.first
+                                      : null,
+                                  createdAt: now,
+                                  updatedAt: now,
+                                );
+                                await ref
+                                    .read(tasksProvider.notifier)
+                                    .upsert(t);
+                                await recordTaskHistory(
+                                  ref,
+                                  t,
+                                  'created_from_voice',
+                                );
+                                if (mounted) {
+                                  setState(() {
+                                    _transcriptCtrl.clear();
+                                    _liveHeard = '';
+                                  });
+                                  messenger.showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Task saved from voice!'),
+                                    ),
+                                  );
+                                }
+                              },
+                              label: const Text('Save as Task'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
           ),
         ],
       ),
@@ -946,6 +1558,7 @@ class _AskSnapScreenState extends ConsumerState<AskSnapScreen> {
   final _queryCtrl = TextEditingController();
   final _speech = SpeechAdapter();
   String _answer = '';
+  bool _listeningQuery = false;
 
   static const _quickPrompts = [
     'What are my upcoming deadlines?',
@@ -956,9 +1569,77 @@ class _AskSnapScreenState extends ConsumerState<AskSnapScreen> {
 
   @override
   void dispose() {
+    _speech.stopListening();
     _speech.stopSpeaking();
     _queryCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _toggleAskMic(
+    List<TaskModel> tasks,
+    List<ScheduleEntryModel> schedules,
+    List<LedgerTransactionModel> txs,
+  ) async {
+    if (_listeningQuery) {
+      await _speech.stopListening();
+      if (mounted) setState(() => _listeningQuery = false);
+      return;
+    }
+    final ok = await _ensureVoiceConsent(context, ref);
+    if (!ok || !mounted) return;
+    setState(() => _listeningQuery = true);
+    try {
+      await _speech.startListening(
+        onResult: (text, finalResult) {
+          if (!mounted) return;
+          final trimmed = text.trim();
+          if (trimmed.isNotEmpty) {
+            _queryCtrl.value = TextEditingValue(
+              text: trimmed,
+              selection: TextSelection.collapsed(offset: trimmed.length),
+            );
+          }
+          setState(() {
+            if (finalResult) {
+              _listeningQuery = false;
+              if (trimmed.isNotEmpty) {
+                _answer = LanguageIntelligence.answerLocalQuery(
+                  query: trimmed,
+                  tasks: tasks,
+                  schedules: schedules,
+                  transactions: txs,
+                );
+              }
+            }
+          });
+        },
+        onStatus: (status) {
+          if (!mounted) return;
+          if (status == 'done' ||
+              status == 'doneNoResult' ||
+              status == 'notListening') {
+            setState(() => _listeningQuery = false);
+          }
+        },
+        onError: (friendly, _) {
+          if (!mounted) return;
+          setState(() => _listeningQuery = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(friendly)),
+          );
+        },
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _listeningQuery = false);
+        final msg = e is StateError
+            ? e.message
+            : SpeechAdapter.formatFriendlyError('$e');
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(msg)),
+        );
+      }
+    }
   }
 
   void _runQuery(
@@ -1044,10 +1725,20 @@ class _AskSnapScreenState extends ConsumerState<AskSnapScreen> {
           const SizedBox(height: 12),
           TextField(
             controller: _queryCtrl,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               labelText: 'Ask about your tasks, schedule, or expenses',
-              hintText: 'e.g., "What are my upcoming deadlines?"',
-              prefixIcon: Icon(Icons.search_rounded),
+              hintText: _listeningQuery
+                  ? 'Listening... speak your question'
+                  : 'e.g., "What are my upcoming deadlines?"',
+              prefixIcon: const Icon(Icons.search_rounded),
+              suffixIcon: IconButton(
+                tooltip: _listeningQuery ? 'Stop voice input' : 'Ask by voice',
+                icon: Icon(
+                  _listeningQuery ? Icons.stop_rounded : Icons.mic_rounded,
+                  color: _listeningQuery ? AppColors.coral : AppColors.cyan,
+                ),
+                onPressed: () => _toggleAskMic(tasks, schedules, txs),
+              ),
             ),
             onSubmitted: (_) => _runQuery(tasks, schedules, txs),
           ),
