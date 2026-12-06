@@ -107,21 +107,35 @@ class SettingsAndAiScreen extends ConsumerWidget {
                   ),
                 ),
                 const SizedBox(height: 6),
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'gemini', label: Text('Gemini Free')),
-                    ButtonSegment(value: 'groq', label: Text('Groq Free')),
-                  ],
-                  selected: {
-                    prefs.preferredCloudAiProvider == 'groq'
-                        ? 'groq'
-                        : 'gemini',
-                  },
-                  onSelectionChanged: (s) => ref
-                      .read(preferencesProvider.notifier)
-                      .update(
-                        prefs.copyWith(preferredCloudAiProvider: s.first),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final option in const [
+                      ('gemini', 'Gemini Free'),
+                      ('groq', 'Groq Free'),
+                      ('openrouter', 'OpenRouter Free'),
+                      ('huggingface', 'Hugging Face'),
+                      ('mistral', 'Mistral Free'),
+                    ])
+                      ChoiceChip(
+                        label: Text(option.$2),
+                        selected:
+                            (AiProviderRegistry.gatewayCloudIds.contains(
+                                  prefs.preferredCloudAiProvider,
+                                )
+                                ? prefs.preferredCloudAiProvider
+                                : 'gemini') ==
+                            option.$1,
+                        onSelected: (_) => ref
+                            .read(preferencesProvider.notifier)
+                            .update(
+                              prefs.copyWith(
+                                preferredCloudAiProvider: option.$1,
+                              ),
+                            ),
                       ),
+                  ],
                 ),
                 const SizedBox(height: 8),
                 Text(
@@ -146,13 +160,15 @@ class SettingsAndAiScreen extends ConsumerWidget {
                     builder: (context) {
                       final isGatewaySupported =
                           AppConfig.isAiGatewayConfigured &&
-                          (p.id == 'gemini' || p.id == 'groq');
+                          AiProviderRegistry.gatewayCloudIds.contains(p.id);
                       final cloudOn =
                           prefs.aiCloudConsent &&
                           prefs.aiMode != AiOperationMode.offlineOnly;
                       final selectedProvider =
-                          prefs.preferredCloudAiProvider == 'groq'
-                          ? 'groq'
+                          AiProviderRegistry.gatewayCloudIds.contains(
+                            prefs.preferredCloudAiProvider,
+                          )
+                          ? prefs.preferredCloudAiProvider
                           : 'gemini';
 
                       final String badgeText;
@@ -224,14 +240,24 @@ class SettingsAndAiScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 12),
           GlassCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: const EdgeInsets.only(bottom: 8),
+              shape: const Border(),
+              collapsedShape: const Border(),
+              leading: const Icon(
+                Icons.memory_rounded,
+                color: AppColors.cyan,
+              ),
+              title: Text(
+                'Optional Desktop Local Models (Not Required)',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              subtitle: const Text(
+                'Built-in Offline + 5 Free Cloud AI providers already run with zero downloads.',
+              ),
               children: [
-                Text(
-                  'Optional Local LLM Weights (Apache-2.0)',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 6),
                 for (final m in LocalModelManager.catalog)
                   ListTile(
                     dense: true,
@@ -240,7 +266,7 @@ class SettingsAndAiScreen extends ConsumerWidget {
                     subtitle: Text(
                       '${m.license} · ${m.downloadSizeMb} MB · Min RAM ${m.minRamMb} MB',
                     ),
-                    trailing: const Chip(label: Text('Not Installed')),
+                    trailing: const Chip(label: Text('Optional (Desktop)')),
                   ),
               ],
             ),

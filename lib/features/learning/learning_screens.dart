@@ -954,8 +954,8 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                             if (AppConfig.isAiGatewayConfigured)
                               Text(
                                 usingCloud
-                                    ? 'Online AI active · Auto-fallback to offline if needed'
-                                    : 'Tap switch to turn ON Gemini / Groq Free Cloud AI',
+                                    ? 'Online AI active · Auto-fallback across free providers'
+                                    : 'Tap switch to turn ON Free Cloud AI (5 providers)',
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
                           ],
@@ -983,29 +983,32 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                     const SizedBox(height: 6),
                     Wrap(
                       spacing: 6,
+                      runSpacing: 6,
                       children: [
-                        ChoiceChip(
-                          label: const Text('Gemini Free'),
-                          selected: prefs.preferredCloudAiProvider != 'groq',
-                          onSelected: (_) => ref
-                              .read(preferencesProvider.notifier)
-                              .update(
-                                prefs.copyWith(
-                                  preferredCloudAiProvider: 'gemini',
+                        for (final option in const [
+                          ('gemini', 'Gemini Free'),
+                          ('groq', 'Groq Free'),
+                          ('openrouter', 'OpenRouter Free'),
+                          ('huggingface', 'Hugging Face'),
+                          ('mistral', 'Mistral Free'),
+                        ])
+                          ChoiceChip(
+                            label: Text(option.$2),
+                            selected:
+                                (AiProviderRegistry.gatewayCloudIds.contains(
+                                      prefs.preferredCloudAiProvider,
+                                    )
+                                    ? prefs.preferredCloudAiProvider
+                                    : 'gemini') ==
+                                option.$1,
+                            onSelected: (_) => ref
+                                .read(preferencesProvider.notifier)
+                                .update(
+                                  prefs.copyWith(
+                                    preferredCloudAiProvider: option.$1,
+                                  ),
                                 ),
-                              ),
-                        ),
-                        ChoiceChip(
-                          label: const Text('Groq Free'),
-                          selected: prefs.preferredCloudAiProvider == 'groq',
-                          onSelected: (_) => ref
-                              .read(preferencesProvider.notifier)
-                              .update(
-                                prefs.copyWith(
-                                  preferredCloudAiProvider: 'groq',
-                                ),
-                              ),
-                        ),
+                          ),
                       ],
                     ),
                   ],

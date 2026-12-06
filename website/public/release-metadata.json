@@ -6,8 +6,8 @@
     "available": true,
     "signingStatus": "owner-signed",
     "url": "https://github.com/kylechristianybanez-star/deadlinesnap/releases/download/v1.0.0/app-release.apk",
-    "sha256": "d647ceabc43077a3c87fc868b78282a6785dcc10e7660fa7326fb125ede9a342",
-    "sizeBytes": 125188577,
+    "sha256": "54103ce931c01ea5872e8c05bb621cf579886c1ae2a97ac5e2c2bf95928f3d43",
+    "sizeBytes": 125450881,
     "note": "Signed with owner release keystore (CN=DeadlineSnap) and published on GitHub Releases."
   },
   "donationQrsEnabled": true

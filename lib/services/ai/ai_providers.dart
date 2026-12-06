@@ -32,6 +32,14 @@ class ProviderSpec {
 class AiProviderRegistry {
   const AiProviderRegistry._();
 
+  static const Set<String> gatewayCloudIds = {
+    'gemini',
+    'groq',
+    'openrouter',
+    'huggingface',
+    'mistral',
+  };
+
   static const List<ProviderSpec> catalog = [
     ProviderSpec(
       id: 'local_deterministic',
@@ -69,18 +77,18 @@ class AiProviderRegistry {
     ProviderSpec(
       id: 'openrouter',
       displayName: 'OpenRouter Free Route (via Gateway)',
-      modelId: 'meta-llama/llama-3.2-3b-instruct:free',
+      modelId: 'openrouter/free',
       isCloud: true,
       isZeroCostEligible: true,
-      termsNote: 'Free models only; subject to OpenRouter rate limits & policy. Disabled until adult-admin verified.',
+      termsNote: 'Free :free router models only; subject to OpenRouter rate limits.',
     ),
     ProviderSpec(
       id: 'huggingface',
       displayName: 'Hugging Face Inference (via Gateway)',
-      modelId: 'Qwen/Qwen2.5-1.5B-Instruct',
+      modelId: 'Qwen/Qwen3.5-9B',
       isCloud: true,
       isZeroCostEligible: true,
-      termsNote: 'Serverless free tier subject to quota & model availability. Disabled until adult-admin verified.',
+      termsNote: 'HF Inference Providers via gateway (requires PRO/credits on HF or auto-fails over).',
     ),
     ProviderSpec(
       id: 'mistral',
@@ -88,7 +96,7 @@ class AiProviderRegistry {
       modelId: 'mistral-small-latest',
       isCloud: true,
       isZeroCostEligible: true,
-      termsNote: 'Subject to Mistral free tier verification & age terms. Disabled until adult-admin verified.',
+      termsNote: 'Requires free Experiment plan activation under Mistral Billing (auto-fails over if inactive).',
     ),
     ProviderSpec(
       id: 'openai',
@@ -300,8 +308,8 @@ class GatewayCloudAiProvider implements AiProvider {
 
       sw.stop();
       final servedBy = (decoded['servedBy'] as String?)?.toLowerCase();
-      final label = (id == 'gemini' && servedBy == 'groq')
-          ? 'Groq Free (Auto-Failover via Gateway) · Consented Cloud AI'
+      final label = (servedBy != null && servedBy.isNotEmpty && servedBy != id)
+          ? '${servedBy.toUpperCase()} Free (Auto-Failover via Gateway) · Consented Cloud AI'
           : '$displayName · Consented Cloud AI';
       return AiResponse(
         ok: true,
@@ -475,9 +483,9 @@ final aiRouterProvider = Provider<AiRouter>((ref) {
   final policyConfigs = <String, AiProviderPolicyConfig>{
     for (final spec in AiProviderRegistry.catalog.where((s) => s.isCloud))
       spec.id: AiProviderPolicyConfig(
-        enabled: gatewayReady && (spec.id == 'gemini' || spec.id == 'groq'),
+        enabled: gatewayReady && AiProviderRegistry.gatewayCloudIds.contains(spec.id),
         adultAdminApproved:
-            gatewayReady && (spec.id == 'gemini' || spec.id == 'groq'),
+            gatewayReady && AiProviderRegistry.gatewayCloudIds.contains(spec.id),
         verifiedZeroCost: spec.isZeroCostEligible,
         userConsented: prefs.aiCloudConsent,
       ),

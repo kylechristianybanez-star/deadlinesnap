@@ -3,6 +3,9 @@ export interface Env {
   ADULT_ADMIN_VERIFIED?: string;
   GROQ_API_KEY?: string;
   GEMINI_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
+  HF_API_KEY?: string;
+  MISTRAL_API_KEY?: string;
 }
 
 interface GatewayRequestBody {
@@ -19,7 +22,14 @@ interface GatewayRequestBody {
   sourceText?: string;
 }
 
-const ALLOWED_FREE = new Set(["gemini", "groq"]);
+const ALLOWED_FREE = new Set([
+  "gemini",
+  "groq",
+  "openrouter",
+  "huggingface",
+  "mistral",
+]);
+const FAILOVER_ORDER = ["groq", "gemini", "openrouter", "mistral", "huggingface"] as const;
 const DAILY_USER_LIMIT = 25;
 const DAILY_GLOBAL_LIMIT = 500;
 const MAX_SOURCE_CHARS = 12000;
@@ -150,7 +160,16 @@ function normalizeStructuredJson(rawText: string): {
   try {
     parsed = JSON.parse(cleaned) as Record<string, unknown>;
   } catch {
-    return null;
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start < 0 || end <= start) {
+      return null;
+    }
+    try {
+      parsed = JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
   }
 
   const summaryPoints = Array.isArray(parsed.summaryPoints)
@@ -282,40 +301,80 @@ async function callGemini(
   return { kind: "ok", text };
 }
 
-async function callGroq(
-  apiKey: string,
-  systemPrompt: string,
-  sourceText: string,
-  signal: AbortSignal,
-): Promise<
+type UpstreamResult =
   | { kind: "ok"; text: string }
   | { kind: "safety"; message: string }
-  | { kind: "error"; status: number; message: string }
-> {
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+  | { kind: "error"; status: number; message: string };
+
+async function callOpenAiCompat(options: {
+  providerLabel: string;
+  endpoint: string;
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  sourceText: string;
+  signal: AbortSignal;
+  useJsonResponseFormat?: boolean;
+  extraHeaders?: Record<string, string>;
+}): Promise<UpstreamResult> {
+  const payload: Record<string, unknown> = {
+    model: options.model,
+    max_tokens: 4096,
+    temperature: 0.2,
+    messages: [
+      { role: "system", content: options.systemPrompt },
+      { role: "user", content: options.sourceText },
+    ],
+  };
+  if (options.useJsonResponseFormat) {
+    payload.response_format = { type: "json_object" };
+  }
+
+  const res = await fetch(options.endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: `Bearer ${options.apiKey}`,
+      ...(options.extraHeaders ?? {}),
     },
-    body: JSON.stringify({
-      model: "qwen/qwen3.8-27b",
-      response_format: { type: "json_object" },
-      max_tokens: 4096,
-      temperature: 0.2,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: sourceText },
-      ],
-    }),
-    signal,
+    body: JSON.stringify(payload),
+    signal: options.signal,
   });
 
   if (res.status === 429) {
-    return { kind: "error", status: 429, message: "Groq rate limit reached." };
+    return {
+      kind: "error",
+      status: 429,
+      message: `${options.providerLabel} rate limit reached.`,
+    };
   }
   if (!res.ok) {
-    return { kind: "error", status: res.status, message: `Groq HTTP ${res.status}` };
+    let detail = "";
+    try {
+      const rawText = (await res.text()).trim();
+      if (rawText) {
+        try {
+          const parsed = JSON.parse(rawText) as {
+            error?: { message?: string } | string;
+            message?: string;
+          };
+          const msg =
+            typeof parsed.error === "string"
+              ? parsed.error
+              : parsed.error?.message ?? parsed.message ?? rawText;
+          detail = String(msg).trim().slice(0, 140);
+        } catch {
+          detail = rawText.slice(0, 140);
+        }
+      }
+    } catch {
+      detail = "";
+    }
+    return {
+      kind: "error",
+      status: res.status,
+      message: `${options.providerLabel} HTTP ${res.status}${detail ? `: ${detail}` : ""}`,
+    };
   }
 
   const data = (await res.json()) as {
@@ -329,14 +388,132 @@ async function callGroq(
   if (choice?.message?.refusal || choice?.finish_reason === "content_filter") {
     return {
       kind: "safety",
-      message: choice?.message?.refusal ?? "Request declined by Groq safety policy.",
+      message:
+        choice?.message?.refusal ??
+        `Request declined by ${options.providerLabel} safety policy.`,
     };
   }
   const text = choice?.message?.content ?? "";
   if (!text.trim()) {
-    return { kind: "error", status: 502, message: "Empty response from Groq." };
+    return {
+      kind: "error",
+      status: 502,
+      message: `Empty response from ${options.providerLabel}.`,
+    };
   }
   return { kind: "ok", text };
+}
+
+function secretForProvider(provider: string, env: Env): string | undefined {
+  switch (provider) {
+    case "gemini":
+      return env.GEMINI_API_KEY?.trim() || undefined;
+    case "groq":
+      return env.GROQ_API_KEY?.trim() || undefined;
+    case "openrouter":
+      return env.OPENROUTER_API_KEY?.trim() || undefined;
+    case "huggingface":
+      return env.HF_API_KEY?.trim() || undefined;
+    case "mistral":
+      return env.MISTRAL_API_KEY?.trim() || undefined;
+    default:
+      return undefined;
+  }
+}
+
+async function invokeProvider(
+  provider: string,
+  apiKey: string,
+  systemPrompt: string,
+  sourceText: string,
+  signal: AbortSignal,
+): Promise<UpstreamResult> {
+  switch (provider) {
+    case "gemini":
+      return callGemini(apiKey, systemPrompt, sourceText, signal);
+    case "groq":
+      return callOpenAiCompat({
+        providerLabel: "Groq",
+        endpoint: "https://api.groq.com/openai/v1/chat/completions",
+        apiKey,
+        model: "qwen/qwen3.8-27b",
+        systemPrompt,
+        sourceText,
+        signal,
+        useJsonResponseFormat: true,
+      });
+    case "openrouter":
+      return callOpenAiCompat({
+        providerLabel: "OpenRouter",
+        endpoint: "https://openrouter.ai/api/v1/chat/completions",
+        apiKey,
+        model: "openrouter/free",
+        systemPrompt,
+        sourceText,
+        signal,
+        useJsonResponseFormat: false,
+        extraHeaders: {
+          "HTTP-Referer": "https://deadlinesnap.pages.dev",
+          "X-Title": "DeadlineSnap",
+        },
+      });
+    case "huggingface":
+      return callOpenAiCompat({
+        providerLabel: "Hugging Face",
+        endpoint: "https://router.huggingface.co/v1/chat/completions",
+        apiKey,
+        model: "Qwen/Qwen3.5-9B",
+        systemPrompt,
+        sourceText,
+        signal,
+        useJsonResponseFormat: false,
+      });
+    case "mistral":
+      return callOpenAiCompat({
+        providerLabel: "Mistral",
+        endpoint: "https://api.mistral.ai/v1/chat/completions",
+        apiKey,
+        model: "mistral-small-latest",
+        systemPrompt,
+        sourceText,
+        signal,
+        useJsonResponseFormat: true,
+      });
+    default:
+      return {
+        kind: "error",
+        status: 400,
+        message: `Unsupported provider "${provider}".`,
+      };
+  }
+}
+
+async function invokeProviderWithTimeout(
+  provider: string,
+  apiKey: string,
+  systemPrompt: string,
+  sourceText: string,
+  timeoutMs = 15000,
+): Promise<UpstreamResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await invokeProvider(
+      provider,
+      apiKey,
+      systemPrompt,
+      sourceText,
+      controller.signal,
+    );
+  } catch {
+    return {
+      kind: "error",
+      status: 504,
+      message: `${provider} upstream request timed out or failed.`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export default {
@@ -417,12 +594,12 @@ export default {
       );
     }
 
-    const apiKey =
-      provider === "gemini" ? env.GEMINI_API_KEY : env.GROQ_API_KEY;
-    if (!apiKey || !apiKey.trim()) {
+    const apiKey = secretForProvider(provider, env);
+    if (!apiKey) {
+      const secretEnvName = provider === "huggingface" ? "HF_API_KEY" : `${provider.toUpperCase()}_API_KEY`;
       return jsonResponse(
         request,
-        { error: `${provider.toUpperCase()}_API_KEY secret is not configured.` },
+        { error: `${secretEnvName} secret is not configured.` },
         403,
       );
     }
@@ -431,89 +608,89 @@ export default {
     userCounts.set(clientIp, { date: day, count: currentUser + 1 });
 
     const systemPrompt = buildInstructionPrompt(body);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
 
-    try {
-      let servedBy = provider;
-      let fallbackReason: string | undefined;
-      let upstream =
-        provider === "gemini"
-          ? await callGemini(apiKey.trim(), systemPrompt, sourceText, controller.signal)
-          : await callGroq(apiKey.trim(), systemPrompt, sourceText, controller.signal);
+    const primaryResult = await invokeProviderWithTimeout(
+      provider,
+      apiKey,
+      systemPrompt,
+      sourceText,
+      15000,
+    );
 
-      if (upstream.kind === "safety") {
-        clearTimeout(timer);
+    if (primaryResult.kind === "safety") {
+      consecutiveFailures = 0;
+      return jsonResponse(request, {
+        safetyRefusal: true,
+        message: primaryResult.message,
+      });
+    }
+
+    if (primaryResult.kind === "ok") {
+      const normalized = normalizeStructuredJson(primaryResult.text);
+      if (normalized) {
+        consecutiveFailures = 0;
+        return jsonResponse(
+          request,
+          {
+            ...normalized,
+            servedBy: provider,
+          },
+          200,
+        );
+      }
+    }
+
+    const primaryError =
+      primaryResult.kind === "error"
+        ? primaryResult.message
+        : `${provider} returned invalid structured JSON.`;
+    let lastStatus = primaryResult.kind === "error" ? primaryResult.status : 502;
+    let lastError = primaryError;
+
+    for (const fallback of FAILOVER_ORDER) {
+      if (fallback === provider) continue;
+      const fbKey = secretForProvider(fallback, env);
+      if (!fbKey) continue;
+
+      const fbResult = await invokeProviderWithTimeout(
+        fallback,
+        fbKey,
+        systemPrompt,
+        sourceText,
+        15000,
+      );
+
+      if (fbResult.kind === "safety") {
         consecutiveFailures = 0;
         return jsonResponse(request, {
           safetyRefusal: true,
-          message: upstream.message,
+          message: fbResult.message,
         });
       }
 
-      if (
-        provider === "gemini" &&
-        upstream.kind === "error" &&
-        env.GROQ_API_KEY &&
-        env.GROQ_API_KEY.trim()
-      ) {
-        const primaryError = upstream.message;
-        const groqRetry = await callGroq(
-          env.GROQ_API_KEY.trim(),
-          systemPrompt,
-          sourceText,
-          controller.signal,
-        );
-        if (groqRetry.kind === "safety") {
-          clearTimeout(timer);
+      if (fbResult.kind === "ok") {
+        const normalized = normalizeStructuredJson(fbResult.text);
+        if (normalized) {
           consecutiveFailures = 0;
-          return jsonResponse(request, {
-            safetyRefusal: true,
-            message: groqRetry.message,
-          });
+          return jsonResponse(
+            request,
+            {
+              ...normalized,
+              servedBy: fallback,
+              fallbackReason: primaryError,
+            },
+            200,
+          );
         }
-        if (groqRetry.kind === "ok") {
-          upstream = groqRetry;
-          servedBy = "groq";
-          fallbackReason = primaryError;
-        }
+        lastStatus = 502;
+        lastError = `${fallback} returned invalid structured JSON.`;
+      } else {
+        lastStatus = fbResult.status;
+        lastError = fbResult.message;
       }
-
-      clearTimeout(timer);
-
-      if (upstream.kind === "error") {
-        if (upstream.status >= 500) consecutiveFailures += 1;
-        return jsonResponse(request, { error: upstream.message }, upstream.status);
-      }
-
-      const normalized = normalizeStructuredJson(upstream.text);
-      if (!normalized) {
-        consecutiveFailures += 1;
-        return jsonResponse(
-          request,
-          { error: "Upstream returned invalid structured JSON." },
-          502,
-        );
-      }
-
-      consecutiveFailures = 0;
-      return jsonResponse(
-        request,
-        {
-          ...normalized,
-          servedBy,
-          ...(fallbackReason ? { fallbackReason } : {}),
-        },
-        200,
-      );
-    } catch {
-      clearTimeout(timer);
-      consecutiveFailures += 1;
-      return jsonResponse(
-        request,
-        { error: "Upstream AI request timed out or failed." },
-        504,
-      );
     }
+
+    if (lastStatus >= 500) consecutiveFailures += 1;
+    return jsonResponse(request, { error: lastError }, lastStatus);
   },
 };
