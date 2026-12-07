@@ -139,6 +139,13 @@ class SmartConflictDetector {
         final a = entries[i];
         final b = entries[j];
         if (a.dayOfWeek != b.dayOfWeek) continue;
+        if (a.specificDate != null && b.specificDate != null) {
+          final ad = a.specificDate!.toLocal();
+          final bd = b.specificDate!.toLocal();
+          if (ad.year != bd.year || ad.month != bd.month || ad.day != bd.day) {
+            continue;
+          }
+        }
         final start = a.startMinutes > b.startMinutes
             ? a.startMinutes
             : b.startMinutes;

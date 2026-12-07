@@ -24,6 +24,62 @@ String _fmtMinutes(int mins) {
 }
 
 const _dayNames = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const _sunHeaders = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const _monthNames = [
+  '',
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+bool _sameCalendarDay(DateTime a, DateTime b) {
+  final al = a.toLocal();
+  final bl = b.toLocal();
+  return al.year == bl.year && al.month == bl.month && al.day == bl.day;
+}
+
+({Color color, IconData icon, String label}) _kindMeta(String kind) =>
+    switch (kind) {
+      'exam' => (
+        color: AppColors.coral,
+        icon: Icons.fact_check_rounded,
+        label: 'EXAM',
+      ),
+      'quiz' => (
+        color: AppColors.amber,
+        icon: Icons.quiz_rounded,
+        label: 'QUIZ',
+      ),
+      'event' => (
+        color: AppColors.violet,
+        icon: Icons.celebration_rounded,
+        label: 'EVENT',
+      ),
+      'group_meeting' => (
+        color: AppColors.violetSoft,
+        icon: Icons.groups_rounded,
+        label: 'MEETING',
+      ),
+      'study' => (
+        color: AppColors.cyan,
+        icon: Icons.menu_book_rounded,
+        label: 'STUDY',
+      ),
+      _ => (
+        color: AppColors.emerald,
+        icon: Icons.class_rounded,
+        label: 'CLASS',
+      ),
+    };
 
 /// #23 ScheduleSnap, #24 SmartCalendar (Day/Week/Month), #25 ClassPulse,
 /// #29 FreeTime Planner, and #31 SmartConflict.
@@ -35,16 +91,38 @@ class ScheduleScreen extends ConsumerStatefulWidget {
 }
 
 class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
-  String _view = 'week'; // day, week, month
+  String _view = 'month'; // month, week, day
   int _selectedDay = DateTime.now().weekday;
+  DateTime _focusedMonth = DateTime(DateTime.now().year, DateTime.now().month);
+  DateTime _selectedDate = DateTime(
+    DateTime.now().year,
+    DateTime.now().month,
+    DateTime.now().day,
+  );
+  String _categoryFilter = 'all'; // all, deadline, exam, quiz, event, class
+  bool _showClassesOnGrid = false;
 
-  Future<void> _addOrEditEntry([ScheduleEntryModel? existing]) async {
+  Future<void> _addOrEditEntry([
+    ScheduleEntryModel? existing,
+    DateTime? prefillDate,
+  ]) async {
     final titleCtrl = TextEditingController(text: existing?.title ?? '');
     final roomCtrl = TextEditingController(text: existing?.room ?? '');
-    int day = existing?.dayOfWeek ?? _selectedDay;
     int startMin = existing?.startMinutes ?? 9 * 60;
     int endMin = existing?.endMinutes ?? 10 * 60 + 30;
-    String kind = existing?.kind ?? 'class';
+    String kind = existing?.kind ?? (prefillDate != null ? 'exam' : 'class');
+    bool isDated =
+        existing?.specificDate != null ||
+        prefillDate != null ||
+        kind == 'exam' ||
+        kind == 'quiz' ||
+        kind == 'event';
+    DateTime chosenDate =
+        existing?.specificDate?.toLocal() ?? prefillDate ?? _selectedDate;
+    int day = isDated
+        ? chosenDate.weekday
+        : (existing?.dayOfWeek ?? _selectedDay);
+    String? errorMsg;
 
     final ok = await showDialog<bool>(
       context: context,
@@ -52,23 +130,24 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
         builder: (ctx, setS) => AlertDialog(
           titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
           title: FuturisticDialogHeader(
-            icon: Icons.calendar_month_rounded,
+            icon: _kindMeta(kind).icon,
             title: existing == null
-                ? 'Add Schedule Block'
-                : 'Edit Schedule Block',
-            subtitle: 'SmartConflict & FreeTimePlanner aware',
-            accent: AppColors.violetSoft,
+                ? 'Add Calendar Event / Block'
+                : 'Edit Event / Schedule',
+            subtitle: 'Classes, Exams, Quizzes, Events & Meetings',
+            accent: _kindMeta(kind).color,
           ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 TextField(
                   controller: titleCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Class / Event Title *',
-                    hintText: 'e.g., CS 101 Lecture',
-                    prefixIcon: Icon(Icons.class_rounded),
+                    labelText: 'Title *',
+                    hintText: 'e.g., CS 101 Midterm Exam / Quiz 2',
+                    prefixIcon: Icon(Icons.event_note_rounded),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -80,15 +159,91 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                   ),
                 ),
                 const SizedBox(height: 8),
-                DropdownButtonFormField<int>(
-                  initialValue: day,
-                  decoration: const InputDecoration(labelText: 'Day of Week'),
-                  items: [
-                    for (int d = 1; d <= 7; d++)
-                      DropdownMenuItem(value: d, child: Text(_dayNames[d])),
+                DropdownButtonFormField<String>(
+                  initialValue: kind,
+                  decoration: const InputDecoration(labelText: 'Category'),
+                  items: const [
+                    DropdownMenuItem(value: 'exam', child: Text('Exam (Coral)')),
+                    DropdownMenuItem(value: 'quiz', child: Text('Quiz (Amber)')),
+                    DropdownMenuItem(
+                      value: 'event',
+                      child: Text('School Event (Violet)'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'group_meeting',
+                      child: Text('Group Meeting'),
+                    ),
+                    DropdownMenuItem(value: 'class', child: Text('Class')),
+                    DropdownMenuItem(
+                      value: 'study',
+                      child: Text('Study Session'),
+                    ),
                   ],
-                  onChanged: (v) => setS(() => day = v ?? 1),
+                  onChanged: (v) {
+                    if (v == null) return;
+                    setS(() {
+                      kind = v;
+                      if (v == 'exam' || v == 'quiz' || v == 'event') {
+                        isDated = true;
+                      }
+                    });
+                  },
                 ),
+                const SizedBox(height: 8),
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(
+                      value: true,
+                      label: Text('Specific Date'),
+                      icon: Icon(Icons.today_rounded, size: 16),
+                    ),
+                    ButtonSegment(
+                      value: false,
+                      label: Text('Weekly'),
+                      icon: Icon(Icons.repeat_rounded, size: 16),
+                    ),
+                  ],
+                  selected: {isDated},
+                  onSelectionChanged: (s) => setS(() {
+                    isDated = s.first;
+                    if (isDated) day = chosenDate.weekday;
+                  }),
+                ),
+                const SizedBox(height: 8),
+                if (isDated)
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.calendar_today_rounded, size: 16),
+                      onPressed: () async {
+                        final picked = await showDatePicker(
+                          context: ctx,
+                          initialDate: chosenDate,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2035),
+                        );
+                        if (picked != null) {
+                          setS(() {
+                            chosenDate = picked;
+                            day = picked.weekday;
+                          });
+                        }
+                      },
+                      label: Text(
+                        'Date: ${AppStrings.formatDate(chosenDate)} (${_dayNames[chosenDate.weekday]})',
+                      ),
+                    ),
+                  )
+                else
+                  DropdownButtonFormField<int>(
+                    initialValue: day,
+                    decoration: const InputDecoration(labelText: 'Day of Week'),
+                    items: [
+                      for (int d = 1; d <= 7; d++)
+                        DropdownMenuItem(value: d, child: Text(_dayNames[d])),
+                    ],
+                    onChanged: (v) => setS(() => day = v ?? 1),
+                  ),
                 const SizedBox(height: 8),
                 Row(
                   children: [
@@ -135,21 +290,13 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<String>(
-                  initialValue: kind,
-                  decoration: const InputDecoration(labelText: 'Type'),
-                  items: const [
-                    DropdownMenuItem(value: 'class', child: Text('Class')),
-                    DropdownMenuItem(value: 'exam', child: Text('Exam')),
-                    DropdownMenuItem(value: 'study', child: Text('Study')),
-                    DropdownMenuItem(
-                      value: 'group_meeting',
-                      child: Text('Group Meeting'),
-                    ),
-                  ],
-                  onChanged: (v) => setS(() => kind = v ?? 'class'),
-                ),
+                if (errorMsg != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    errorMsg!,
+                    style: const TextStyle(color: AppColors.coral, fontSize: 12),
+                  ),
+                ],
               ],
             ),
           ),
@@ -162,19 +309,11 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
               icon: const Icon(Icons.check_rounded),
               onPressed: () {
                 if (titleCtrl.text.trim().isEmpty) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    const SnackBar(
-                      content: Text('Please enter a class or event title.'),
-                    ),
-                  );
+                  setS(() => errorMsg = 'Please enter a title.');
                   return;
                 }
                 if (endMin <= startMin) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    const SnackBar(
-                      content: Text('End time must be after start time.'),
-                    ),
-                  );
+                  setS(() => errorMsg = 'End time must be after start time.');
                   return;
                 }
                 Navigator.of(ctx).pop(true);
@@ -187,18 +326,151 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
     );
 
     if (ok == true && mounted) {
+      final dateOnly = isDated
+          ? DateTime(chosenDate.year, chosenDate.month, chosenDate.day)
+          : null;
       await ref
           .read(schedulesProvider.notifier)
           .upsert(
             ScheduleEntryModel(
               id: existing?.id ?? _uuid.v4(),
               title: titleCtrl.text.trim(),
-              dayOfWeek: day,
+              dayOfWeek: dateOnly?.weekday ?? day,
               startMinutes: startMin,
               endMinutes: endMin,
               room: roomCtrl.text.trim(),
               kind: kind,
+              specificDate: dateOnly,
               updatedAt: DateTime.now().toUtc(),
+            ),
+          );
+      if (dateOnly != null && mounted) {
+        setState(() {
+          _selectedDate = dateOnly;
+          _focusedMonth = DateTime(dateOnly.year, dateOnly.month);
+        });
+      }
+    }
+  }
+
+  Future<void> _addQuickDeadline(DateTime date) async {
+    final titleCtrl = TextEditingController();
+    final notesCtrl = TextEditingController();
+    TaskPriority priority = TaskPriority.high;
+    TimeOfDay dueTime = const TimeOfDay(hour: 23, minute: 59);
+    String? errorMsg;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          title: FuturisticDialogHeader(
+            icon: Icons.add_task_rounded,
+            title: 'Add Deadline',
+            subtitle: AppStrings.formatDate(date),
+            accent: AppColors.cyan,
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Task / Deadline Title *',
+                    hintText: 'e.g., Submit Lab Report 4',
+                    prefixIcon: Icon(Icons.assignment_outlined),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.access_time_rounded, size: 16),
+                  onPressed: () async {
+                    final picked = await showTimePicker(
+                      context: ctx,
+                      initialTime: dueTime,
+                    );
+                    if (picked != null) setS(() => dueTime = picked);
+                  },
+                  label: Text(
+                    'Due Time: ${_fmtMinutes(dueTime.hour * 60 + dueTime.minute)}',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final p in TaskPriority.values)
+                      ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(p.name.toUpperCase()),
+                        selected: priority == p,
+                        onSelected: (_) => setS(() => priority = p),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: notesCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Notes (optional)',
+                  ),
+                ),
+                if (errorMsg != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    errorMsg!,
+                    style: const TextStyle(color: AppColors.coral, fontSize: 12),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              icon: const Icon(Icons.check_rounded),
+              onPressed: () {
+                if (titleCtrl.text.trim().isEmpty) {
+                  setS(() => errorMsg = 'Enter a deadline title.');
+                  return;
+                }
+                Navigator.of(ctx).pop(true);
+              },
+              label: const Text('Save Deadline'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (ok == true && mounted) {
+      final now = DateTime.now().toUtc();
+      final due = DateTime(
+        date.year,
+        date.month,
+        date.day,
+        dueTime.hour,
+        dueTime.minute,
+      );
+      await ref
+          .read(tasksProvider.notifier)
+          .upsert(
+            TaskModel(
+              id: _uuid.v4(),
+              title: titleCtrl.text.trim(),
+              notes: notesCtrl.text.trim(),
+              dueDate: due,
+              priority: priority,
+              createdAt: now,
+              updatedAt: now,
             ),
           );
     }
@@ -289,8 +561,552 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
     );
   }
 
+  bool _matchesCategoryFilter(String kindOrTask) {
+    if (_categoryFilter == 'all') return true;
+    if (_categoryFilter == 'deadline') return kindOrTask == 'deadline';
+    if (_categoryFilter == 'exam') return kindOrTask == 'exam';
+    if (_categoryFilter == 'quiz') return kindOrTask == 'quiz';
+    if (_categoryFilter == 'event') {
+      return kindOrTask == 'event' || kindOrTask == 'group_meeting';
+    }
+    if (_categoryFilter == 'class') {
+      return kindOrTask == 'class' || kindOrTask == 'study';
+    }
+    return true;
+  }
+
+  List<Color> _dotsForDay(
+    DateTime day,
+    List<TaskModel> tasks,
+    List<ScheduleEntryModel> entries,
+  ) {
+    final dots = <Color>[];
+    final hasExam =
+        _matchesCategoryFilter('exam') &&
+        entries.any(
+          (e) =>
+              e.kind == 'exam' &&
+              e.specificDate != null &&
+              _sameCalendarDay(e.specificDate!, day),
+        );
+    final hasQuiz =
+        _matchesCategoryFilter('quiz') &&
+        entries.any(
+          (e) =>
+              e.kind == 'quiz' &&
+              e.specificDate != null &&
+              _sameCalendarDay(e.specificDate!, day),
+        );
+    final hasDeadline =
+        _matchesCategoryFilter('deadline') &&
+        tasks.any(
+          (t) =>
+              t.dueDate != null &&
+              t.status != TaskStatus.archived &&
+              t.status != TaskStatus.trashed &&
+              _sameCalendarDay(t.dueDate!, day),
+        );
+    final hasEvent =
+        _matchesCategoryFilter('event') &&
+        entries.any(
+          (e) =>
+              (e.kind == 'event' || e.kind == 'group_meeting') &&
+              e.specificDate != null &&
+              _sameCalendarDay(e.specificDate!, day),
+        );
+    final hasClass =
+        (_showClassesOnGrid || _categoryFilter == 'class') &&
+        _matchesCategoryFilter('class') &&
+        entries.any(
+          (e) =>
+              (e.kind == 'class' || e.kind == 'study') &&
+              ((e.specificDate != null &&
+                      _sameCalendarDay(e.specificDate!, day)) ||
+                  (e.specificDate == null && e.dayOfWeek == day.weekday)),
+        );
+
+    if (hasExam) dots.add(AppColors.coral);
+    if (hasQuiz) dots.add(AppColors.amber);
+    if (hasDeadline) dots.add(AppColors.cyan);
+    if (hasEvent) dots.add(AppColors.violetSoft);
+    if (hasClass) dots.add(AppColors.emerald);
+    return dots;
+  }
+
+  Widget _buildMonthCalendarSection(
+    BuildContext context,
+    List<TaskModel> tasks,
+    List<ScheduleEntryModel> entries,
+    DateTime now,
+    bool animate,
+  ) {
+    final firstOfMonth = DateTime(_focusedMonth.year, _focusedMonth.month, 1);
+    final daysInMonth = DateTime(
+      _focusedMonth.year,
+      _focusedMonth.month + 1,
+      0,
+    ).day;
+    final leadingBlanks = firstOfMonth.weekday % 7; // Sun=0 .. Sat=6
+    final totalCells = ((leadingBlanks + daysInMonth + 6) ~/ 7) * 7;
+
+    final dayTasks =
+        tasks
+            .where(
+              (t) =>
+                  t.dueDate != null &&
+                  t.status != TaskStatus.archived &&
+                  t.status != TaskStatus.trashed &&
+                  _sameCalendarDay(t.dueDate!, _selectedDate) &&
+                  _matchesCategoryFilter('deadline'),
+            )
+            .toList()
+          ..sort((a, b) => a.dueDate!.compareTo(b.dueDate!));
+
+    final datedEntries =
+        entries
+            .where(
+              (e) =>
+                  e.specificDate != null &&
+                  _sameCalendarDay(e.specificDate!, _selectedDate) &&
+                  _matchesCategoryFilter(e.kind),
+            )
+            .toList()
+          ..sort((a, b) => a.startMinutes.compareTo(b.startMinutes));
+
+    final recurringEntries =
+        entries
+            .where(
+              (e) =>
+                  e.specificDate == null &&
+                  e.dayOfWeek == _selectedDate.weekday &&
+                  _matchesCategoryFilter(e.kind),
+            )
+            .toList()
+          ..sort((a, b) => a.startMinutes.compareTo(b.startMinutes));
+
+    final agendaCount =
+        dayTasks.length + datedEntries.length + recurringEntries.length;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Filter chips + optional class dots toggle
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final f in const [
+              ('all', 'All', AppColors.cyan),
+              ('deadline', 'Deadlines', AppColors.cyan),
+              ('exam', 'Exams', AppColors.coral),
+              ('quiz', 'Quizzes', AppColors.amber),
+              ('event', 'Events', AppColors.violetSoft),
+              ('class', 'Classes', AppColors.emerald),
+            ])
+              ChoiceChip(
+                visualDensity: VisualDensity.compact,
+                avatar: Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: f.$3,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                label: Text(f.$2),
+                selected: _categoryFilter == f.$1,
+                onSelected: (_) => setState(() => _categoryFilter = f.$1),
+              ),
+            FilterChip(
+              visualDensity: VisualDensity.compact,
+              label: const Text('Show Classes'),
+              selected: _showClassesOnGrid,
+              onSelected: (v) => setState(() => _showClassesOnGrid = v),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        GlassCard(
+          borderColor: AppColors.cyan.withValues(alpha: 0.35),
+          glowColor: AppColors.cyan,
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  IconButton(
+                    tooltip: 'Previous Month',
+                    icon: const Icon(Icons.chevron_left_rounded),
+                    onPressed: () => setState(() {
+                      _focusedMonth = DateTime(
+                        _focusedMonth.year,
+                        _focusedMonth.month - 1,
+                      );
+                    }),
+                  ),
+                  Expanded(
+                    child: Center(
+                      child: Text(
+                        '${_monthNames[_focusedMonth.month]} ${_focusedMonth.year}',
+                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => setState(() {
+                      _focusedMonth = DateTime(now.year, now.month);
+                      _selectedDate = DateTime(now.year, now.month, now.day);
+                    }),
+                    child: const Text('Today'),
+                  ),
+                  IconButton(
+                    tooltip: 'Next Month',
+                    icon: const Icon(Icons.chevron_right_rounded),
+                    onPressed: () => setState(() {
+                      _focusedMonth = DateTime(
+                        _focusedMonth.year,
+                        _focusedMonth.month + 1,
+                      );
+                    }),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  for (final h in _sunHeaders)
+                    Expanded(
+                      child: Center(
+                        child: Text(
+                          h,
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(color: AppColors.slateMuted),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              AnimatedSwitcher(
+                duration: Duration(milliseconds: animate ? 220 : 0),
+                child: GridView.builder(
+                  key: ValueKey(
+                    '${_focusedMonth.year}-${_focusedMonth.month}-$_categoryFilter-$_showClassesOnGrid',
+                  ),
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: totalCells,
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 7,
+                    mainAxisSpacing: 6,
+                    crossAxisSpacing: 6,
+                    childAspectRatio: 0.88,
+                  ),
+                  itemBuilder: (context, index) {
+                    final dayNum = index - leadingBlanks + 1;
+                    if (dayNum < 1 || dayNum > daysInMonth) {
+                      return const SizedBox.shrink();
+                    }
+                    final cellDate = DateTime(
+                      _focusedMonth.year,
+                      _focusedMonth.month,
+                      dayNum,
+                    );
+                    final isSelected = _sameCalendarDay(
+                      cellDate,
+                      _selectedDate,
+                    );
+                    final isToday = _sameCalendarDay(cellDate, now);
+                    final dots = _dotsForDay(cellDate, tasks, entries);
+                    final isHeavy =
+                        dots.contains(AppColors.coral) || dots.length >= 3;
+
+                    return GestureDetector(
+                      onTap: () => setState(() {
+                        _selectedDate = cellDate;
+                        _selectedDay = cellDate.weekday;
+                      }),
+                      child: AnimatedContainer(
+                        duration: Duration(milliseconds: animate ? 180 : 0),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(12),
+                          gradient: isSelected
+                              ? const LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [AppColors.cyan, AppColors.violet],
+                                )
+                              : null,
+                          color: isSelected
+                              ? null
+                              : (isHeavy
+                                    ? AppColors.coral.withValues(alpha: 0.1)
+                                    : AppColors.midnightElevated.withValues(
+                                        alpha: 0.35,
+                                      )),
+                          border: Border.all(
+                            color: isSelected
+                                ? Colors.white.withValues(alpha: 0.85)
+                                : (isToday
+                                      ? AppColors.cyan
+                                      : (isHeavy
+                                            ? AppColors.coral.withValues(
+                                                alpha: 0.45,
+                                              )
+                                            : Colors.white12)),
+                            width: isToday || isSelected ? 1.5 : 1.0,
+                          ),
+                          boxShadow: isSelected
+                              ? [
+                                  BoxShadow(
+                                    color: AppColors.cyan.withValues(
+                                      alpha: 0.35,
+                                    ),
+                                    blurRadius: 10,
+                                  ),
+                                ]
+                              : null,
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              '$dayNum',
+                              style: TextStyle(
+                                fontWeight: (isSelected || isToday)
+                                    ? FontWeight.w800
+                                    : FontWeight.w600,
+                                fontSize: 13,
+                                color: isSelected
+                                    ? Colors.white
+                                    : (isToday ? AppColors.cyan : null),
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            SizedBox(
+                              height: 6,
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  for (final dot in dots.take(4))
+                                    Container(
+                                      width: 5,
+                                      height: 5,
+                                      margin: const EdgeInsets.symmetric(
+                                        horizontal: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: isSelected ? Colors.white : dot,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        AnimatedSwitcher(
+          duration: Duration(milliseconds: animate ? 220 : 0),
+          child: GlassCard(
+            key: ValueKey(
+              'agenda-${_selectedDate.year}-${_selectedDate.month}-${_selectedDate.day}-$_categoryFilter-$agendaCount',
+            ),
+            borderColor: AppColors.violet.withValues(alpha: 0.38),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  alignment: WrapAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.event_note_rounded,
+                          color: AppColors.cyan,
+                          size: 19,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${_dayNames[_selectedDate.weekday]}, ${AppStrings.formatDate(_selectedDate)} ($agendaCount)',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ],
+                    ),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () =>
+                              _addOrEditEntry(null, _selectedDate),
+                          icon: const Icon(Icons.quiz_rounded, size: 15),
+                          label: const Text('+ Quiz/Exam/Event'),
+                        ),
+                        FilledButton.tonalIcon(
+                          onPressed: () => _addQuickDeadline(_selectedDate),
+                          icon: const Icon(Icons.add_task_rounded, size: 15),
+                          label: const Text('+ Deadline'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (agendaCount == 0)
+                  Text(
+                    'No deadlines, quizzes, exams, or events on this date. Use the buttons above to schedule one.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else ...[
+                  for (final t in dayTasks)
+                    Builder(
+                      builder: (context) {
+                        final isDone = t.status == TaskStatus.completed;
+                        final isOverdue =
+                            !isDone &&
+                            t.dueDate != null &&
+                            t.dueDate!.isBefore(now);
+                        final accent = isDone
+                            ? AppColors.emerald
+                            : (isOverdue ? AppColors.coral : AppColors.cyan);
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: accent.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: ListTile(
+                              dense: true,
+                              leading: Checkbox(
+                                value: isDone,
+                                onChanged: (v) async {
+                                  await ref
+                                      .read(tasksProvider.notifier)
+                                      .upsert(
+                                        t.copyWith(
+                                          status: v == true
+                                              ? TaskStatus.completed
+                                              : TaskStatus.todo,
+                                          updatedAt: DateTime.now().toUtc(),
+                                          version: t.version + 1,
+                                        ),
+                                      );
+                                },
+                              ),
+                              title: Text(
+                                t.title,
+                                style: TextStyle(
+                                  decoration: isDone
+                                      ? TextDecoration.lineThrough
+                                      : null,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              subtitle: Text(
+                                'DEADLINE · ${t.priority.name.toUpperCase()}${isOverdue ? ' · OVERDUE' : ''}',
+                                style: TextStyle(color: accent, fontSize: 12),
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () => context.push('/academic/tasks'),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  for (final e in [...datedEntries, ...recurringEntries])
+                    Builder(
+                      builder: (context) {
+                        final meta = _kindMeta(e.kind);
+                        final recurLabel = e.specificDate == null
+                            ? 'Weekly ${ _dayNames[e.dayOfWeek] }'
+                            : meta.label;
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: meta.color.withValues(alpha: 0.09),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: meta.color.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: ListTile(
+                              dense: true,
+                              leading: CircleAvatar(
+                                radius: 16,
+                                backgroundColor:
+                                    meta.color.withValues(alpha: 0.2),
+                                child: Icon(
+                                  meta.icon,
+                                  size: 16,
+                                  color: meta.color,
+                                ),
+                              ),
+                              title: Text(
+                                e.title,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              subtitle: Text(
+                                '$recurLabel · ${_fmtMinutes(e.startMinutes)} – ${_fmtMinutes(e.endMinutes)}${e.room.isEmpty ? '' : ' · ${e.room}'}',
+                              ),
+                              onTap: () => _addOrEditEntry(e),
+                              trailing: IconButton(
+                                tooltip: 'Remove entry',
+                                icon: const Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 19,
+                                ),
+                                onPressed: () async {
+                                  final ok = await showConfirmDeleteDialog(
+                                    context,
+                                    title: 'Remove Calendar Entry?',
+                                    message: 'Remove "${e.title}"?',
+                                  );
+                                  if (ok) {
+                                    await ref
+                                        .read(schedulesProvider.notifier)
+                                        .remove(e.id);
+                                  }
+                                },
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final prefs = ref.watch(preferencesProvider);
+    final animate = !prefs.performanceMode;
     final entries = ref.watch(schedulesProvider);
     final tasks = ref.watch(tasksProvider);
     final conflicts = SmartConflictDetector.detect(entries);
@@ -300,16 +1116,61 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
     );
 
     final now = DateTime.now();
+    final todayStart = DateTime(now.year, now.month, now.day);
     final nowMin = now.hour * 60 + now.minute;
     final todayClasses =
         entries
-            .where((e) => e.dayOfWeek == now.weekday && e.endMinutes > nowMin)
+            .where(
+              (e) =>
+                  ((e.specificDate != null &&
+                          _sameCalendarDay(e.specificDate!, now)) ||
+                      (e.specificDate == null && e.dayOfWeek == now.weekday)) &&
+                  e.endMinutes > nowMin,
+            )
             .toList()
           ..sort((a, b) => a.startMinutes.compareTo(b.startMinutes));
     final nextClass = todayClasses.isNotEmpty ? todayClasses.first : null;
 
+    final upcomingExamsOrQuizzes =
+        entries
+            .where(
+              (e) =>
+                  (e.kind == 'exam' || e.kind == 'quiz') &&
+                  e.specificDate != null &&
+                  !e.specificDate!.toLocal().isBefore(todayStart),
+            )
+            .toList()
+          ..sort((a, b) => a.specificDate!.compareTo(b.specificDate!));
+
+    final monthDeadlinesCount = tasks
+        .where(
+          (t) =>
+              t.dueDate != null &&
+              t.status != TaskStatus.completed &&
+              t.status != TaskStatus.archived &&
+              t.status != TaskStatus.trashed &&
+              t.dueDate!.toLocal().year == _focusedMonth.year &&
+              t.dueDate!.toLocal().month == _focusedMonth.month,
+        )
+        .length;
+    final monthSpecialCount = entries
+        .where(
+          (e) =>
+              e.specificDate != null &&
+              e.specificDate!.toLocal().year == _focusedMonth.year &&
+              e.specificDate!.toLocal().month == _focusedMonth.month,
+        )
+        .length;
+
     final visibleEntries = _view == 'day'
-        ? entries.where((e) => e.dayOfWeek == _selectedDay).toList()
+        ? entries
+              .where(
+                (e) =>
+                    e.specificDate == null
+                        ? e.dayOfWeek == _selectedDay
+                        : e.specificDate!.toLocal().weekday == _selectedDay,
+              )
+              .toList()
         : entries;
 
     return Scaffold(
@@ -334,31 +1195,78 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _addOrEditEntry(),
+        onPressed: () => _addOrEditEntry(null, _view == 'month' ? _selectedDate : null),
         icon: const Icon(Icons.add_rounded),
-        label: const Text('Add Block'),
+        label: Text(_view == 'month' ? 'Add Event' : 'Add Block'),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
         children: [
-          // #25 ClassPulse
-          GlassCard(
-            child: Row(
-              children: [
-                const Icon(Icons.bolt_rounded, color: AppColors.cyan, size: 28),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: nextClass == null
-                      ? const Text(
-                          'ClassPulse: No more classes remaining today.',
-                        )
-                      : Text(
-                          nextClass.startMinutes <= nowMin
-                              ? 'ClassPulse: "${nextClass.title}" in progress until ${_fmtMinutes(nextClass.endMinutes)}'
-                              : 'ClassPulse: "${nextClass.title}" starts in ${nextClass.startMinutes - nowMin} min (${_fmtMinutes(nextClass.startMinutes)})',
-                        ),
-                ),
+          AnimatedReveal(
+            index: 0,
+            enabled: animate,
+            child: FuturisticHeroBanner(
+              colors: const [
+                Color(0xFF1E1B4B),
+                Color(0xFF0E7490),
+                Color(0xFF312E81),
               ],
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.calendar_month_rounded,
+                        color: AppColors.cyan,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'MASTER ACADEMIC CALENDAR',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: AppColors.cyan,
+                          letterSpacing: 1.2,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    upcomingExamsOrQuizzes.isNotEmpty
+                        ? 'Next: ${upcomingExamsOrQuizzes.first.title} in ${upcomingExamsOrQuizzes.first.specificDate!.toLocal().difference(todayStart).inDays}d'
+                        : '$monthDeadlinesCount deadlines · $monthSpecialCount exams/quizzes/events this month',
+                    style: Theme.of(
+                      context,
+                    ).textTheme.titleMedium?.copyWith(color: Colors.white),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.bolt_rounded,
+                        color: AppColors.amber,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          nextClass == null
+                              ? 'ClassPulse: No more classes remaining today.'
+                              : (nextClass.startMinutes <= nowMin
+                                    ? 'ClassPulse: "${nextClass.title}" in progress until ${_fmtMinutes(nextClass.endMinutes)}'
+                                    : 'ClassPulse: "${nextClass.title}" in ${nextClass.startMinutes - nowMin}m (${_fmtMinutes(nextClass.startMinutes)})'),
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 10),
@@ -385,69 +1293,34 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
             ),
           SegmentedButton<String>(
             segments: const [
-              ButtonSegment(value: 'day', label: Text('Day')),
-              ButtonSegment(value: 'week', label: Text('Week')),
               ButtonSegment(value: 'month', label: Text('Month')),
+              ButtonSegment(value: 'week', label: Text('Week')),
+              ButtonSegment(value: 'day', label: Text('Day')),
             ],
             selected: {_view},
             onSelectionChanged: (s) => setState(() => _view = s.first),
           ),
           const SizedBox(height: 10),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (int d = 1; d <= 7; d++) ...[
-                  ChoiceChip(
-                    label: Text(_dayNames[d]),
-                    selected: _selectedDay == d,
-                    onSelected: (_) => setState(() => _selectedDay = d),
-                  ),
-                  const SizedBox(width: 6),
+          if (_view != 'month') ...[
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (int d = 1; d <= 7; d++) ...[
+                    ChoiceChip(
+                      label: Text(_dayNames[d]),
+                      selected: _selectedDay == d,
+                      onSelected: (_) => setState(() => _selectedDay = d),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-          const SizedBox(height: 12),
+            const SizedBox(height: 12),
+          ],
           if (_view == 'month')
-            Builder(
-              builder: (context) {
-                final monthTasks =
-                    tasks
-                        .where(
-                          (t) =>
-                              t.dueDate != null &&
-                              t.dueDate!.year == now.year &&
-                              t.dueDate!.month == now.month,
-                        )
-                        .toList()
-                      ..sort((a, b) => a.dueDate!.compareTo(b.dueDate!));
-                return GlassCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Deadlines (${now.month}/${now.year})',
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 8),
-                      if (monthTasks.isEmpty)
-                        const Text('No dated deadlines this month.')
-                      else
-                        for (final t in monthTasks)
-                          ListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            leading: const Icon(Icons.event_note_rounded),
-                            title: Text(t.title),
-                            subtitle: Text(AppStrings.formatDate(t.dueDate!)),
-                            onTap: () => context.push('/academic/tasks'),
-                          ),
-                    ],
-                  ),
-                );
-              },
-            )
+            _buildMonthCalendarSection(context, tasks, entries, now, animate)
           else ...[
             if (visibleEntries.isEmpty)
               const GlassCard(
@@ -461,9 +1334,22 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                     onTap: () => _addOrEditEntry(e),
                     child: ListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: Text('${_dayNames[e.dayOfWeek]} · ${e.title}'),
+                      leading: CircleAvatar(
+                        backgroundColor:
+                            _kindMeta(e.kind).color.withValues(alpha: 0.18),
+                        child: Icon(
+                          _kindMeta(e.kind).icon,
+                          color: _kindMeta(e.kind).color,
+                          size: 18,
+                        ),
+                      ),
+                      title: Text(
+                        e.specificDate != null
+                            ? '${AppStrings.formatDate(e.specificDate!)} · ${e.title}'
+                            : '${_dayNames[e.dayOfWeek]} · ${e.title}',
+                      ),
                       subtitle: Text(
-                        '${_fmtMinutes(e.startMinutes)} – ${_fmtMinutes(e.endMinutes)}${e.room.isEmpty ? '' : ' · ${e.room}'}',
+                        '${_kindMeta(e.kind).label} · ${_fmtMinutes(e.startMinutes)} – ${_fmtMinutes(e.endMinutes)}${e.room.isEmpty ? '' : ' · ${e.room}'}',
                       ),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,

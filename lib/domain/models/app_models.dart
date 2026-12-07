@@ -576,7 +576,8 @@ class ScheduleEntryModel extends Equatable {
     required this.startMinutes, // minutes from midnight 0..1439
     required this.endMinutes,
     this.room = '',
-    this.kind = 'class', // class, exam, study, group_meeting
+    this.kind = 'class', // class, exam, quiz, event, study, group_meeting
+    this.specificDate, // non-null => one-time dated exam/quiz/event
     required this.updatedAt,
   });
 
@@ -588,6 +589,7 @@ class ScheduleEntryModel extends Equatable {
   final int endMinutes;
   final String room;
   final String kind;
+  final DateTime? specificDate;
   final DateTime updatedAt;
 
   Map<String, dynamic> toJson() => {
@@ -599,6 +601,7 @@ class ScheduleEntryModel extends Equatable {
     'endMinutes': endMinutes,
     'room': room,
     'kind': kind,
+    'specificDate': specificDate?.toIso8601String(),
     'updatedAt': updatedAt.toIso8601String(),
   };
 
@@ -612,6 +615,9 @@ class ScheduleEntryModel extends Equatable {
         endMinutes: (json['endMinutes'] as num).toInt(),
         room: json['room'] as String? ?? '',
         kind: json['kind'] as String? ?? 'class',
+        specificDate: json['specificDate'] != null
+            ? DateTime.tryParse(json['specificDate'] as String)
+            : null,
         updatedAt: DateTime.parse(json['updatedAt'] as String),
       );
 
@@ -625,6 +631,7 @@ class ScheduleEntryModel extends Equatable {
     endMinutes,
     room,
     kind,
+    specificDate,
     updatedAt,
   ];
 }

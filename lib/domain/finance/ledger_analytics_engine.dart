@@ -13,6 +13,7 @@ class LedgerSummary {
     required this.savingsNetCentavos,
     required this.netCashCentavos,
     required this.expenseByCategory,
+    this.balanceByMethod = const {},
   });
 
   final int incomeCentavos;
@@ -20,6 +21,7 @@ class LedgerSummary {
   final int savingsNetCentavos;
   final int netCashCentavos;
   final Map<String, int> expenseByCategory;
+  final Map<String, int> balanceByMethod;
 }
 
 /// Exact integer-centavo financial analytics, duplicate detection,
@@ -42,18 +44,31 @@ class LedgerAnalyticsEngine {
     int savingsIn = 0;
     int savingsOut = 0;
     final byCat = <String, int>{};
+    final byMethod = <String, int>{};
 
     for (final t in txs) {
       switch (t.type) {
         case TransactionType.income:
           income += t.amountCentavos;
+          byMethod[t.paymentMethod] =
+              (byMethod[t.paymentMethod] ?? 0) + t.amountCentavos;
         case TransactionType.expense:
           expense += t.amountCentavos;
           byCat[t.category] = (byCat[t.category] ?? 0) + t.amountCentavos;
+          byMethod[t.paymentMethod] =
+              (byMethod[t.paymentMethod] ?? 0) - t.amountCentavos;
         case TransactionType.savingsTransferIn:
           savingsIn += t.amountCentavos;
+          if (t.paymentMethod != 'Allocation') {
+            byMethod[t.paymentMethod] =
+                (byMethod[t.paymentMethod] ?? 0) - t.amountCentavos;
+          }
         case TransactionType.savingsTransferOut:
           savingsOut += t.amountCentavos;
+          if (t.paymentMethod != 'Allocation') {
+            byMethod[t.paymentMethod] =
+                (byMethod[t.paymentMethod] ?? 0) + t.amountCentavos;
+          }
       }
     }
 
@@ -65,6 +80,7 @@ class LedgerAnalyticsEngine {
       savingsNetCentavos: savingsNet,
       netCashCentavos: netCash,
       expenseByCategory: byCat,
+      balanceByMethod: byMethod,
     );
   }
 

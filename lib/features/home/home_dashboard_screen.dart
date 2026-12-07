@@ -8,6 +8,7 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/glass_card.dart';
 import '../../data/repositories/app_repositories.dart';
+import '../../domain/finance/ledger_analytics_engine.dart';
 import '../../domain/models/app_models.dart';
 import '../startup/startup_flow.dart';
 
@@ -23,6 +24,17 @@ class HomeDashboardScreen extends ConsumerStatefulWidget {
 
 class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
   static bool _noticeShownThisSession = false;
+  DateTime _selectedStripDate = DateTime(
+    DateTime.now().year,
+    DateTime.now().month,
+    DateTime.now().day,
+  );
+
+  static bool _sameDay(DateTime a, DateTime b) {
+    final al = a.toLocal();
+    final bl = b.toLocal();
+    return al.year == bl.year && al.month == bl.month && al.day == bl.day;
+  }
 
   @override
   void initState() {
@@ -74,19 +86,15 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
           });
 
     final now = DateTime.now();
+    final schedules = ref.watch(schedulesProvider);
     final overdueCount = activeTasks
         .where((t) => t.dueDate != null && t.dueDate!.isBefore(now))
         .length;
 
-    int totalExpenseCentavos = 0;
-    int totalIncomeCentavos = 0;
-    for (final tx in transactions) {
-      if (tx.type == TransactionType.expense) {
-        totalExpenseCentavos += tx.amountCentavos;
-      } else if (tx.type == TransactionType.income) {
-        totalIncomeCentavos += tx.amountCentavos;
-      }
-    }
+    final ledgerSummary = LedgerAnalyticsEngine.summarize(transactions);
+    final totalExpenseCentavos = ledgerSummary.expenseCentavos;
+    final totalIncomeCentavos = ledgerSummary.incomeCentavos;
+    final netCashCentavos = ledgerSummary.netCashCentavos;
 
     int totalSavedCentavos = 0;
     for (final g in goals) {
@@ -390,7 +398,7 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
                       _HeroMetricPill(
                         label: 'Cash',
                         value: AppStrings.formatPhpFromCentavos(
-                          totalIncomeCentavos - totalExpenseCentavos,
+                          netCashCentavos,
                         ),
                         color: AppColors.emerald,
                         onTap: () => context.push('/finance/reports'),
@@ -446,7 +454,19 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
+          AnimatedReveal(
+            index: 2,
+            enabled: animate,
+            child: _buildWeekCalendarStrip(
+              context,
+              now,
+              activeTasks,
+              schedules,
+              animate,
+            ),
+          ),
+          const SizedBox(height: 16),
           for (int i = 0; i < visibleCards.length; i++) ...[
             AnimatedReveal(
               index: (i + 2).clamp(0, 6),
@@ -455,6 +475,231 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
             ),
             const SizedBox(height: 12),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWeekCalendarStrip(
+    BuildContext context,
+    DateTime now,
+    List<TaskModel> activeTasks,
+    List<ScheduleEntryModel> schedules,
+    bool animate,
+  ) {
+    final today = DateTime(now.year, now.month, now.day);
+    final weekStart = today.subtract(Duration(days: today.weekday - 1));
+    const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+    final dayTasks = activeTasks
+        .where(
+          (t) => t.dueDate != null && _sameDay(t.dueDate!, _selectedStripDate),
+        )
+        .toList();
+    final dayEvents = schedules
+        .where(
+          (e) =>
+              e.specificDate != null &&
+              _sameDay(e.specificDate!, _selectedStripDate),
+        )
+        .toList();
+
+    return GlassCard(
+      borderColor: AppColors.cyan.withValues(alpha: 0.35),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.calendar_month_rounded,
+                size: 18,
+                color: AppColors.cyan,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'This Week Radar',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () => context.push('/academic/schedule'),
+                icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                label: const Text('Full Calendar'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              for (int i = 0; i < 7; i++)
+                Expanded(
+                  child: Builder(
+                    builder: (context) {
+                      final d = weekStart.add(Duration(days: i));
+                      final isSelected = _sameDay(d, _selectedStripDate);
+                      final isToday = _sameDay(d, today);
+                      final hasExam = schedules.any(
+                        (e) =>
+                            e.kind == 'exam' &&
+                            e.specificDate != null &&
+                            _sameDay(e.specificDate!, d),
+                      );
+                      final hasQuiz = schedules.any(
+                        (e) =>
+                            e.kind == 'quiz' &&
+                            e.specificDate != null &&
+                            _sameDay(e.specificDate!, d),
+                      );
+                      final hasDeadline = activeTasks.any(
+                        (t) => t.dueDate != null && _sameDay(t.dueDate!, d),
+                      );
+                      final hasEvent = schedules.any(
+                        (e) =>
+                            (e.kind == 'event' || e.kind == 'group_meeting') &&
+                            e.specificDate != null &&
+                            _sameDay(e.specificDate!, d),
+                      );
+                      final dots = [
+                        if (hasExam) AppColors.coral,
+                        if (hasQuiz) AppColors.amber,
+                        if (hasDeadline) AppColors.cyan,
+                        if (hasEvent) AppColors.violetSoft,
+                      ];
+
+                      return GestureDetector(
+                        onTap: () => setState(() => _selectedStripDate = d),
+                        child: AnimatedContainer(
+                          duration: Duration(milliseconds: animate ? 180 : 0),
+                          margin: const EdgeInsets.symmetric(horizontal: 2),
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            gradient: isSelected
+                                ? const LinearGradient(
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                    colors: [AppColors.cyan, AppColors.violet],
+                                  )
+                                : null,
+                            color: isSelected
+                                ? null
+                                : AppColors.midnightElevated.withValues(
+                                    alpha: 0.35,
+                                  ),
+                            border: Border.all(
+                              color: isSelected
+                                  ? Colors.white70
+                                  : (isToday
+                                        ? AppColors.cyan
+                                        : Colors.white12),
+                            ),
+                          ),
+                          child: Column(
+                            children: [
+                              Text(
+                                labels[i],
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  color: isSelected
+                                      ? Colors.white
+                                      : AppColors.slateMuted,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${d.day}',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  color: isSelected
+                                      ? Colors.white
+                                      : (isToday ? AppColors.cyan : null),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              SizedBox(
+                                height: 5,
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    for (final dot in dots.take(3))
+                                      Container(
+                                        width: 4.5,
+                                        height: 4.5,
+                                        margin: const EdgeInsets.symmetric(
+                                          horizontal: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: isSelected
+                                              ? Colors.white
+                                              : dot,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          AnimatedSwitcher(
+            duration: Duration(milliseconds: animate ? 200 : 0),
+            child: Column(
+              key: ValueKey(
+                'strip-${_selectedStripDate.year}-${_selectedStripDate.month}-${_selectedStripDate.day}-${dayTasks.length}-${dayEvents.length}',
+              ),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (dayTasks.isEmpty && dayEvents.isEmpty)
+                  Text(
+                    'No deadlines, quizzes, or exams on ${AppStrings.formatDate(_selectedStripDate)}.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else ...[
+                  for (final e in dayEvents.take(2))
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        e.kind == 'exam'
+                            ? Icons.fact_check_rounded
+                            : (e.kind == 'quiz'
+                                  ? Icons.quiz_rounded
+                                  : Icons.celebration_rounded),
+                        size: 18,
+                        color: e.kind == 'exam'
+                            ? AppColors.coral
+                            : (e.kind == 'quiz'
+                                  ? AppColors.amber
+                                  : AppColors.violetSoft),
+                      ),
+                      title: Text('${e.kind.toUpperCase()}: ${e.title}'),
+                      onTap: () => context.push('/academic/schedule'),
+                    ),
+                  for (final t in dayTasks.take(2))
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(
+                        Icons.assignment_outlined,
+                        size: 18,
+                        color: AppColors.cyan,
+                      ),
+                      title: Text('DEADLINE: ${t.title}'),
+                      onTap: () => context.push('/academic/tasks'),
+                    ),
+                ],
+              ],
+            ),
+          ),
         ],
       ),
     );
