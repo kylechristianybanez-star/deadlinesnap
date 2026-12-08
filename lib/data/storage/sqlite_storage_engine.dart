@@ -291,23 +291,29 @@ class SqliteStorageEngine implements AppDatabase {
     }
     await runInTransaction((tx) async {
       for (final store in StorageStores.allStores) {
+        await tx.clearStore(store);
         final items = collections[store];
         if (items == null) continue;
         if (items is! List) {
           throw FormatException('Invalid backup collection: $store');
         }
-        await tx.clearStore(store);
+        final isSearchable = StorageStores.searchableStores.contains(store);
         for (final item in items) {
           if (item is! Map) {
             throw FormatException('Invalid record in $store');
           }
           final map = Map<String, dynamic>.from(item);
-          final id = (map['id'] ?? 'singleton').toString();
+          final fallbackId = store == StorageStores.preferences
+              ? 'user_preferences'
+              : 'singleton';
+          final id = (map['id'] ?? fallbackId).toString();
           await tx.putRecord(
             store,
             id,
             map,
-            searchText: map.values.whereType<String>().join(' '),
+            searchText: isSearchable
+                ? map.values.whereType<String>().join(' ')
+                : null,
           );
         }
       }
@@ -319,6 +325,7 @@ class SqliteStorageEngine implements AppDatabase {
     await _requireDb.transaction((txn) async {
       await txn.delete('kv_records');
       await txn.delete('search_index');
+      await txn.delete('ai_audit_quota');
     });
   }
 

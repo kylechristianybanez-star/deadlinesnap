@@ -1,4 +1,5 @@
 import 'package:fl_chart/fl_chart.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -16,6 +17,55 @@ import '../../domain/models/app_models.dart';
 
 const _uuid = Uuid();
 
+({
+  DateTime cutoff,
+  int daysElapsed,
+  int daysRemaining,
+  int spentCentavos,
+  int remainingCentavos,
+  int dailySafeCentavos,
+  double usedPct,
+  bool isExpired,
+  Map<String, int> expenseByCategory,
+})
+_computeBudgetWindow(
+  BudgetConfig cfg,
+  List<LedgerTransactionModel> txs,
+  DateTime now,
+) {
+  final today = DateTime(now.year, now.month, now.day);
+  final start = DateTime(
+    cfg.periodStart.year,
+    cfg.periodStart.month,
+    cfg.periodStart.day,
+  );
+  final rawElapsed = today.difference(start).inDays;
+  final isExpired = rawElapsed >= cfg.periodDays;
+  final elapsed = rawElapsed.clamp(0, cfg.periodDays - 1);
+  final daysLeft = isExpired ? 0 : (cfg.periodDays - elapsed);
+  final divisor = daysLeft <= 0 ? 1 : daysLeft;
+  final periodTxs = txs
+      .where((t) => !t.occurredAt.toLocal().isBefore(start))
+      .toList();
+  final summary = LedgerAnalyticsEngine.summarize(periodTxs);
+  final remaining = cfg.allowanceCentavos - summary.expenseCentavos;
+  final usedPct = cfg.allowanceCentavos <= 0
+      ? 0.0
+      : (summary.expenseCentavos / cfg.allowanceCentavos) * 100;
+  final dailySafe = remaining > 0 ? (remaining / divisor).round() : 0;
+  return (
+    cutoff: start,
+    daysElapsed: elapsed,
+    daysRemaining: daysLeft,
+    spentCentavos: summary.expenseCentavos,
+    remainingCentavos: remaining,
+    dailySafeCentavos: dailySafe,
+    usedPct: usedPct,
+    isExpired: isExpired,
+    expenseByCategory: summary.expenseByCategory,
+  );
+}
+
 /// Reusable confirmed transaction editor used by ExpenseSnap (#42),
 /// Income Tracker (#43), Duplicate Expense Detector (#54), and Calculator links (#73-#75).
 Future<bool> showConfirmedTransactionDialog({
@@ -26,6 +76,7 @@ Future<bool> showConfirmedTransactionDialog({
   String? initialTitle,
   String? initialCategory,
   String? initialNotes,
+  String? initialReceiptPath,
   LedgerTransactionModel? existing,
 }) async {
   final effType = existing?.type ?? initialType;
@@ -338,7 +389,7 @@ Future<bool> showConfirmedTransactionDialog({
     paymentMethod: method,
     occurredAt: occurredAt,
     notes: notesCtrl.text.trim(),
-    receiptPath: existing?.receiptPath,
+    receiptPath: existing?.receiptPath ?? initialReceiptPath,
     savingsGoalId: existing?.savingsGoalId,
     isEssential: LedgerAnalyticsEngine.essentialCategories.contains(category),
     createdAt: existing?.createdAt ?? now,
@@ -392,15 +443,35 @@ Future<bool> showConfirmedTransactionDialog({
         .firstOrNull;
     if (goal != null) {
       final delta = parsed.centavos - existing.amountCentavos;
-      final nextSaved = existing.type == TransactionType.savingsTransferIn
-          ? (goal.savedCentavos + delta).clamp(0, Money.maxCentavos)
-          : (goal.savedCentavos - delta).clamp(0, Money.maxCentavos);
+      final candidateSaved = existing.type == TransactionType.savingsTransferIn
+          ? goal.savedCentavos + delta
+          : goal.savedCentavos - delta;
+      if (candidateSaved < 0) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Cannot save: change would drop "${goal.name}" balance below ₱0.00.',
+              ),
+            ),
+          );
+        }
+        return false;
+      }
       await ref
           .read(savingsGoalsProvider.notifier)
-          .upsert(goal.copyWith(savedCentavos: nextSaved, updatedAt: now));
+          .upsert(
+            goal.copyWith(
+              savedCentavos: candidateSaved.clamp(0, Money.maxCentavos),
+              updatedAt: now,
+            ),
+          );
     }
   }
 
+  if (ref.read(preferencesProvider).hapticsEnabled) {
+    HapticFeedback.lightImpact();
+  }
   await ref.read(transactionsProvider.notifier).upsert(candidate);
   return true;
 }
@@ -419,9 +490,6 @@ class _FinanceReportsScreenState extends ConsumerState<FinanceReportsScreen> {
   String _filter = 'all';
   String? _walletFilter;
   String _searchQuery = '';
-  int? _budgetAllowanceCentavos;
-  int _budgetPeriodDays = 7;
-  DateTime? _budgetPeriodStart;
 
   static const _catColors = [
     AppColors.coral,
@@ -438,28 +506,6 @@ class _FinanceReportsScreenState extends ConsumerState<FinanceReportsScreen> {
     ('Maya', 'Maya', Icons.qr_code_2_rounded, AppColors.cyan),
     ('Bank', 'Bank', Icons.account_balance_rounded, AppColors.violetSoft),
   ];
-
-  @override
-  void initState() {
-    super.initState();
-    _loadBudget();
-  }
-
-  Future<void> _loadBudget() async {
-    final rec = await ref
-        .read(appDatabaseProvider)
-        .getRecord(StorageStores.budgets, 'allowance_main');
-    if (rec != null && mounted) {
-      setState(() {
-        _budgetAllowanceCentavos =
-            (rec['allowanceCentavos'] as num?)?.toInt();
-        _budgetPeriodDays = (rec['periodDays'] as num?)?.toInt() ?? 7;
-        _budgetPeriodStart = rec['periodStartIso'] != null
-            ? DateTime.tryParse(rec['periodStartIso'] as String)
-            : null;
-      });
-    }
-  }
 
   List<LedgerTransactionModel> _txsForPeriod(
     List<LedgerTransactionModel> txs,
@@ -488,42 +534,16 @@ class _FinanceReportsScreenState extends ConsumerState<FinanceReportsScreen> {
   @override
   Widget build(BuildContext context) {
     final txs = ref.watch(transactionsProvider);
+    final budgetCfg = ref.watch(budgetProvider);
     final prefs = ref.watch(preferencesProvider);
     final animate = !prefs.performanceMode;
     final now = DateTime.now();
-    final todayMidnight = DateTime(now.year, now.month, now.day);
 
     final allTimeSummary = LedgerAnalyticsEngine.summarize(txs);
     final periodTxs = _txsForPeriod(txs, now);
     final periodSummary = LedgerAnalyticsEngine.summarize(periodTxs);
-
-    final budgetAmt = _budgetAllowanceCentavos;
-    int? budgetRemaining;
-    int? dailySafe;
-    double? budgetUsedRatio;
-    int daysRemaining = _budgetPeriodDays;
-    if (budgetAmt != null && budgetAmt > 0) {
-      final startRef = _budgetPeriodStart != null
-          ? DateTime(
-              _budgetPeriodStart!.year,
-              _budgetPeriodStart!.month,
-              _budgetPeriodStart!.day,
-            )
-          : todayMidnight.subtract(Duration(days: _budgetPeriodDays - 1));
-      final elapsed = todayMidnight.difference(startRef).inDays.clamp(
-        0,
-        _budgetPeriodDays - 1,
-      );
-      daysRemaining = (_budgetPeriodDays - elapsed).clamp(1, _budgetPeriodDays);
-      final budgetSpent = LedgerAnalyticsEngine.summarize(
-        txs.where((t) => !t.occurredAt.toLocal().isBefore(startRef)).toList(),
-      ).expenseCentavos;
-      budgetRemaining = budgetAmt - budgetSpent;
-      budgetUsedRatio = (budgetSpent / budgetAmt).clamp(0.0, 1.0);
-      dailySafe = budgetRemaining > 0
-          ? (budgetRemaining / daysRemaining).round()
-          : 0;
-    }
+    final budgetWin =
+        budgetCfg != null ? _computeBudgetWindow(budgetCfg, txs, now) : null;
 
     final filtered = periodTxs.where((t) {
       final matchesFilter = switch (_filter) {
@@ -554,8 +574,7 @@ class _FinanceReportsScreenState extends ConsumerState<FinanceReportsScreen> {
         actions: [
           IconButton(
             tooltip: 'Allowance & SmartBudget',
-            onPressed: () =>
-                context.push('/finance/budget').then((_) => _loadBudget()),
+            onPressed: () => context.push('/finance/budget'),
             icon: const Icon(Icons.pie_chart_rounded),
           ),
           IconButton(
@@ -648,12 +667,10 @@ class _FinanceReportsScreenState extends ConsumerState<FinanceReportsScreen> {
                       color: Colors.white,
                     ),
                   ),
-                  if (budgetRemaining != null) ...[
+                  if (budgetWin != null) ...[
                     const SizedBox(height: 10),
                     InkWell(
-                      onTap: () => context
-                          .push('/finance/budget')
-                          .then((_) => _loadBudget()),
+                      onTap: () => context.push('/finance/budget'),
                       borderRadius: BorderRadius.circular(10),
                       child: Container(
                         padding: const EdgeInsets.all(10),
@@ -671,7 +688,7 @@ class _FinanceReportsScreenState extends ConsumerState<FinanceReportsScreen> {
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(
-                                  'Allowance Left: ${AppStrings.formatPhpFromCentavos(budgetRemaining)}',
+                                  'Allowance Left: ${AppStrings.formatPhpFromCentavos(budgetWin.remainingCentavos)}',
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontWeight: FontWeight.w600,
@@ -679,7 +696,9 @@ class _FinanceReportsScreenState extends ConsumerState<FinanceReportsScreen> {
                                   ),
                                 ),
                                 Text(
-                                  'Safe/day: ${AppStrings.formatPhpFromCentavos(dailySafe ?? 0)} ($daysRemaining d left)',
+                                  budgetWin.isExpired
+                                      ? 'Period ended · Tap to reset'
+                                      : 'Safe/day: ${AppStrings.formatPhpFromCentavos(budgetWin.dailySafeCentavos)} (${budgetWin.daysRemaining}d left)',
                                   style: const TextStyle(
                                     color: AppColors.cyan,
                                     fontSize: 11.5,
@@ -691,10 +710,13 @@ class _FinanceReportsScreenState extends ConsumerState<FinanceReportsScreen> {
                             ClipRRect(
                               borderRadius: BorderRadius.circular(6),
                               child: LinearProgressIndicator(
-                                value: budgetUsedRatio,
+                                value: (budgetWin.usedPct / 100).clamp(
+                                  0.0,
+                                  1.0,
+                                ),
                                 minHeight: 6,
                                 backgroundColor: Colors.white12,
-                                color: budgetRemaining <= 0
+                                color: budgetWin.remainingCentavos <= 0
                                     ? AppColors.coral
                                     : AppColors.emerald,
                               ),
@@ -1146,19 +1168,28 @@ class _FinanceReportsScreenState extends ConsumerState<FinanceReportsScreen> {
                       if (goal != null) {
                         final reversed =
                             t.type == TransactionType.savingsTransferIn
-                            ? (goal.savedCentavos - t.amountCentavos).clamp(
-                                0,
-                                Money.maxCentavos,
-                              )
-                            : (goal.savedCentavos + t.amountCentavos).clamp(
-                                0,
-                                Money.maxCentavos,
-                              );
+                            ? goal.savedCentavos - t.amountCentavos
+                            : goal.savedCentavos + t.amountCentavos;
+                        if (reversed < 0) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Cannot delete deposit: "${goal.name}" has prior withdrawals depending on it.',
+                                ),
+                              ),
+                            );
+                          }
+                          return;
+                        }
                         await ref
                             .read(savingsGoalsProvider.notifier)
                             .upsert(
                               goal.copyWith(
-                                savedCentavos: reversed,
+                                savedCentavos: reversed.clamp(
+                                  0,
+                                  Money.maxCentavos,
+                                ),
                                 updatedAt: DateTime.now().toUtc(),
                               ),
                             );
@@ -1187,67 +1218,23 @@ class BudgetAllowanceScreen extends ConsumerStatefulWidget {
 }
 
 class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
-  int _allowanceCentavos = 200000; // ₱2,000.00 default editable
-  int _periodDays = 7;
-  int _alertThresholdPct = 80;
-  DateTime _periodStart = DateTime(
-    DateTime.now().year,
-    DateTime.now().month,
-    DateTime.now().day,
-  );
-
-  @override
-  void initState() {
-    super.initState();
-    _loadBudget();
-  }
-
-  Future<void> _loadBudget() async {
-    final rec = await ref
-        .read(appDatabaseProvider)
-        .getRecord(StorageStores.budgets, 'allowance_main');
-    if (rec != null && mounted) {
-      final parsedStart = rec['periodStartIso'] != null
-          ? DateTime.tryParse(rec['periodStartIso'] as String)
-          : null;
-      setState(() {
-        _allowanceCentavos =
-            (rec['allowanceCentavos'] as num?)?.toInt() ?? 200000;
-        _periodDays = (rec['periodDays'] as num?)?.toInt() ?? 7;
-        _alertThresholdPct = (rec['alertThresholdPct'] as num?)?.toInt() ?? 80;
-        if (parsedStart != null) {
-          _periodStart = DateTime(
-            parsedStart.year,
-            parsedStart.month,
-            parsedStart.day,
-          );
-        }
-      });
-    }
-  }
-
-  Future<void> _saveBudget() async {
-    await ref.read(appDatabaseProvider).putRecord(
-      StorageStores.budgets,
-      'allowance_main',
-      {
-        'id': 'allowance_main',
-        'allowanceCentavos': _allowanceCentavos,
-        'periodDays': _periodDays,
-        'alertThresholdPct': _alertThresholdPct,
-        'periodStartIso': _periodStart.toIso8601String(),
-      },
-    );
-  }
-
-  Future<void> _editBudget() async {
+  Future<void> _editBudget(BudgetConfig? existing) async {
+    final now = DateTime.now();
+    final base =
+        existing ??
+        BudgetConfig(
+          allowanceCentavos: 200000,
+          periodDays: 7,
+          alertThresholdPct: 80,
+          periodStart: DateTime(now.year, now.month, now.day),
+        );
     final amtCtrl = TextEditingController(
-      text: (_allowanceCentavos / 100).toStringAsFixed(2),
+      text: (base.allowanceCentavos / 100).toStringAsFixed(2),
     );
-    final daysCtrl = TextEditingController(text: '$_periodDays');
-    final threshCtrl = TextEditingController(text: '$_alertThresholdPct');
-    bool recordToLedger = true;
-    bool startFreshToday = true;
+    final daysCtrl = TextEditingController(text: '${base.periodDays}');
+    final threshCtrl = TextEditingController(text: '${base.alertThresholdPct}');
+    bool recordToLedger = existing == null;
+    bool startFreshToday = existing == null;
     String walletMethod = 'Cash';
     String? errorMsg;
 
@@ -1340,7 +1327,9 @@ class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
               onPressed: () {
                 final m = Money.tryParse(amtCtrl.text);
                 if (m == null || m.centavos <= 0) {
-                  setDlg(() => errorMsg = 'Enter a positive PHP allowance amount.');
+                  setDlg(
+                    () => errorMsg = 'Enter a positive PHP allowance amount.',
+                  );
                   return;
                 }
                 Navigator.of(ctx).pop(true);
@@ -1354,19 +1343,19 @@ class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
     if (ok == true) {
       final m = Money.tryParse(amtCtrl.text);
       if (m != null && m.centavos > 0) {
-        final now = DateTime.now();
-        setState(() {
-          _allowanceCentavos = m.centavos;
-          _periodDays = (int.tryParse(daysCtrl.text) ?? 7).clamp(1, 90);
-          _alertThresholdPct = (int.tryParse(threshCtrl.text) ?? 80).clamp(
+        final nowLocal = DateTime.now();
+        final cfg = BudgetConfig(
+          allowanceCentavos: m.centavos,
+          periodDays: (int.tryParse(daysCtrl.text) ?? 7).clamp(1, 90),
+          alertThresholdPct: (int.tryParse(threshCtrl.text) ?? 80).clamp(
             10,
             100,
-          );
-          if (startFreshToday) {
-            _periodStart = DateTime(now.year, now.month, now.day);
-          }
-        });
-        await _saveBudget();
+          ),
+          periodStart: startFreshToday
+              ? DateTime(nowLocal.year, nowLocal.month, nowLocal.day)
+              : base.periodStart,
+        );
+        await ref.read(budgetProvider.notifier).save(cfg);
         if (recordToLedger) {
           final utcNow = DateTime.now().toUtc();
           await ref
@@ -1374,9 +1363,9 @@ class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
               .upsert(
                 LedgerTransactionModel(
                   id: _uuid.v4(),
-                  title: 'Allowance ($_periodDays-day budget)',
+                  title: 'Allowance (${cfg.periodDays}-day budget)',
                   type: TransactionType.income,
-                  amountCentavos: _allowanceCentavos,
+                  amountCentavos: cfg.allowanceCentavos,
                   category: 'Allowance',
                   paymentMethod: walletMethod,
                   occurredAt: utcNow,
@@ -1404,36 +1393,63 @@ class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
   @override
   Widget build(BuildContext context) {
     final txs = ref.watch(transactionsProvider);
+    final cfg = ref.watch(budgetProvider);
     final now = DateTime.now();
-    final nowLocal = DateTime(now.year, now.month, now.day);
-    final startLocal = DateTime(
-      _periodStart.year,
-      _periodStart.month,
-      _periodStart.day,
-    );
-    final rollingMin = nowLocal.subtract(Duration(days: _periodDays - 1));
-    final cutoff = startLocal.isAfter(rollingMin) ? startLocal : rollingMin;
 
-    final daysElapsed = nowLocal.difference(startLocal).inDays.clamp(
-      0,
-      _periodDays - 1,
-    );
-    final daysRemaining = (_periodDays - daysElapsed).clamp(1, _periodDays);
+    if (cfg == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Allowance & SmartBudget')),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            FuturisticHeroBanner(
+              colors: const [
+                Color(0xFF064E3B),
+                Color(0xFF0F766E),
+                Color(0xFF1E3A8A),
+              ],
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'SMART ALLOWANCE PLANNER',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: AppColors.cyan,
+                      letterSpacing: 1.2,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'No Allowance Configured Yet',
+                    style: Theme.of(
+                      context,
+                    ).textTheme.headlineSmall?.copyWith(color: Colors.white),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Set your weekly or monthly allowance to calculate daily safe spending, threshold alerts, and optionally log it into your cash wallet.',
+                    style: TextStyle(color: Colors.white70),
+                  ),
+                  const SizedBox(height: 14),
+                  FilledButton.icon(
+                    onPressed: () => _editBudget(null),
+                    icon: const Icon(Icons.add_rounded),
+                    label: const Text('Configure Allowance'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
-    final periodTxs = txs
-        .where((t) => !t.occurredAt.toLocal().isBefore(cutoff))
-        .toList();
-    final summary = LedgerAnalyticsEngine.summarize(periodTxs);
-    final remaining = _allowanceCentavos - summary.expenseCentavos;
-    final usedPct = _allowanceCentavos <= 0
-        ? 0.0
-        : (summary.expenseCentavos / _allowanceCentavos) * 100;
-    final thresholdHit = usedPct >= _alertThresholdPct;
-    final dailySafeCentavos =
-        remaining > 0 ? (remaining / daysRemaining).round() : 0;
+    final win = _computeBudgetWindow(cfg, txs, now);
+    final thresholdHit = win.usedPct >= cfg.alertThresholdPct;
     final recovery = LedgerAnalyticsEngine.suggestBudgetRecovery(
-      overBudgetCentavos: remaining < 0 ? -remaining : 0,
-      expenseByCategory: summary.expenseByCategory,
+      overBudgetCentavos:
+          win.remainingCentavos < 0 ? -win.remainingCentavos : 0,
+      expenseByCategory: win.expenseByCategory,
     );
 
     return Scaffold(
@@ -1442,7 +1458,7 @@ class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
         actions: [
           IconButton(
             tooltip: 'Edit Allowance Settings',
-            onPressed: _editBudget,
+            onPressed: () => _editBudget(cfg),
             icon: const Icon(Icons.edit_rounded),
           ),
         ],
@@ -1458,14 +1474,16 @@ class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Allowance Remaining (Day ${daysElapsed + 1} of $_periodDays · $daysRemaining d left)',
+                  win.isExpired
+                      ? 'Allowance Period Ended (${cfg.periodDays}d) — Tap Edit to Reset'
+                      : 'Allowance Remaining (Day ${win.daysElapsed + 1} of ${cfg.periodDays} · ${win.daysRemaining} d left)',
                   style: Theme.of(context).textTheme.labelLarge?.copyWith(
                     color: Colors.white70,
                   ),
                 ),
                 const SizedBox(height: 6),
                 AnimatedPhpText(
-                  centavos: remaining,
+                  centavos: win.remainingCentavos,
                   style: Theme.of(context).textTheme.headlineLarge?.copyWith(
                     color: Colors.white,
                   ),
@@ -1474,7 +1492,7 @@ class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
                 TweenAnimationBuilder<double>(
                   tween: Tween(
                     begin: 0,
-                    end: (usedPct / 100).clamp(0.0, 1.0),
+                    end: (win.usedPct / 100).clamp(0.0, 1.0),
                   ),
                   duration: const Duration(milliseconds: 350),
                   builder: (context, v, _) => ClipRRect(
@@ -1489,14 +1507,14 @@ class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Spent ${AppStrings.formatPhpFromCentavos(summary.expenseCentavos)} of ${AppStrings.formatPhpFromCentavos(_allowanceCentavos)} (${usedPct.toStringAsFixed(0)}%)',
+                  'Spent ${AppStrings.formatPhpFromCentavos(win.spentCentavos)} of ${AppStrings.formatPhpFromCentavos(cfg.allowanceCentavos)} (${win.usedPct.toStringAsFixed(0)}%)',
                   style: const TextStyle(color: Colors.white),
                 ),
                 if (thresholdHit)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
                     child: Text(
-                      'Notice: Spending reached $_alertThresholdPct% threshold.',
+                      'Notice: Spending reached ${cfg.alertThresholdPct}% threshold.',
                       style: const TextStyle(
                         color: AppColors.amber,
                         fontWeight: FontWeight.w600,
@@ -1512,7 +1530,7 @@ class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
               Expanded(
                 child: FuturisticStatBox(
                   label: 'Daily Safe Spend',
-                  value: AppStrings.formatPhpFromCentavos(dailySafeCentavos),
+                  value: AppStrings.formatPhpFromCentavos(win.dailySafeCentavos),
                   icon: Icons.today_rounded,
                   accent: AppColors.cyan,
                 ),
@@ -1521,10 +1539,10 @@ class _BudgetAllowanceScreenState extends ConsumerState<BudgetAllowanceScreen> {
               Expanded(
                 child: FuturisticStatBox(
                   label: 'Alert Threshold',
-                  value: '$_alertThresholdPct%',
+                  value: '${cfg.alertThresholdPct}%',
                   icon: Icons.notifications_active_rounded,
                   accent: thresholdHit ? AppColors.amber : AppColors.emerald,
-                  onTap: _editBudget,
+                  onTap: () => _editBudget(cfg),
                 ),
               ),
             ],
@@ -1725,8 +1743,22 @@ class _SchoolPayAndRecurringScreenState
   }
 
   Future<void> _postDueIdempotent(Map<String, dynamic> rec) async {
-    final today = DateTime.now().toIso8601String().substring(0, 10);
-    if (rec['lastGeneratedDate'] == today) {
+    final nowLocal = DateTime.now();
+    final today =
+        '${nowLocal.year}-${nowLocal.month.toString().padLeft(2, '0')}-${nowLocal.day.toString().padLeft(2, '0')}';
+    final amt = (rec['amountCentavos'] as num).toInt();
+    final title = rec['title'] as String;
+    final alreadyInLedgerToday = ref.read(transactionsProvider).any((t) {
+      if (t.type != TransactionType.expense) return false;
+      final occ = t.occurredAt.toLocal();
+      final sameDay =
+          occ.year == nowLocal.year &&
+          occ.month == nowLocal.month &&
+          occ.day == nowLocal.day;
+      return t.idempotencyKey == 'rec_${rec['id']}_$today' ||
+          (sameDay && t.title == title && t.amountCentavos == amt);
+    });
+    if (alreadyInLedgerToday) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -1742,9 +1774,9 @@ class _SchoolPayAndRecurringScreenState
         .upsert(
           LedgerTransactionModel(
             id: _uuid.v4(),
-            title: rec['title'] as String,
+            title: title,
             type: TransactionType.expense,
-            amountCentavos: (rec['amountCentavos'] as num).toInt(),
+            amountCentavos: amt,
             category: (rec['category'] as String?) ?? 'Utilities',
             paymentMethod: (rec['paymentMethod'] as String?) ?? 'Cash',
             occurredAt: now,
@@ -1761,22 +1793,141 @@ class _SchoolPayAndRecurringScreenState
           StorageStores.recurringExpenses,
           rec['id'] as String,
           updated,
+          searchText: title,
         );
     await _loadRecurring();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Logged "${rec['title']}" to Expenses.')),
+        SnackBar(content: Text('Logged "$title" to Expenses.')),
       );
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(dataEpochProvider, (_, _) => _loadRecurring());
+    final txs = ref.watch(transactionsProvider);
     final announcements = ref.watch(announcementsProvider);
     final schoolPay = announcements
         .where((a) => a.detectedAmountsCentavos.isNotEmpty)
         .toList();
-    final today = DateTime.now().toIso8601String().substring(0, 10);
+    final nowLocal = DateTime.now();
+    final today =
+        '${nowLocal.year}-${nowLocal.month.toString().padLeft(2, '0')}-${nowLocal.day.toString().padLeft(2, '0')}';
+
+    bool isLoggedToday(Map<String, dynamic> r) {
+      final amt = (r['amountCentavos'] as num).toInt();
+      final title = r['title'] as String;
+      return txs.any((t) {
+        if (t.type != TransactionType.expense) return false;
+        final occ = t.occurredAt.toLocal();
+        final sameDay =
+            occ.year == nowLocal.year &&
+            occ.month == nowLocal.month &&
+            occ.day == nowLocal.day;
+        return t.idempotencyKey == 'rec_${r['id']}_$today' ||
+            (sameDay && t.title == title && t.amountCentavos == amt);
+      });
+    }
+
+    final schoolPayCard = GlassCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'SchoolPay Radar (From Scanned Announcements)',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+          if (schoolPay.isEmpty)
+            const Text(
+              'No payment amounts detected in announcements yet. Scan announcements in Snap.',
+            )
+          else
+            for (final a in schoolPay)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      a.title,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final amtCentavos in a.detectedAmountsCentavos)
+                          FilledButton.tonalIcon(
+                            icon: const Icon(Icons.receipt_long_rounded, size: 15),
+                            onPressed: () => showConfirmedTransactionDialog(
+                              context: context,
+                              ref: ref,
+                              initialTitle: a.title,
+                              initialCentavos: amtCentavos,
+                              initialCategory: 'School',
+                            ),
+                            label: Text(
+                              'Record ${AppStrings.formatPhpFromCentavos(amtCentavos)}',
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+        ],
+      ),
+    );
+
+    final recurringCard = GlassCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Recurring Bills (Idempotent)',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+          if (_recurring.isEmpty)
+            const Text('No recurring expenses added yet.')
+          else
+            for (final r in _recurring)
+              Builder(
+                builder: (context) {
+                  final loggedToday = isLoggedToday(r);
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    onTap: () => _addOrEditRecurring(r),
+                    title: Text(r['title'] as String),
+                    subtitle: Text(
+                      '${AppStrings.formatPhpFromCentavos((r['amountCentavos'] as num).toInt())} · ${(r['category'] as String?) ?? 'Utilities'}'
+                      '${loggedToday ? ' · Logged Today' : ''}',
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        FilledButton.tonal(
+                          onPressed: loggedToday
+                              ? null
+                              : () => _postDueIdempotent(r),
+                          child: Text(loggedToday ? 'Logged' : 'Log Today'),
+                        ),
+                        IconButton(
+                          tooltip: 'Delete recurring bill',
+                          icon: const Icon(Icons.delete_outline_rounded),
+                          onPressed: () => _deleteRecurring(r),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+        ],
+      ),
+    );
 
     return Scaffold(
       appBar: AppBar(
@@ -1791,92 +1942,9 @@ class _SchoolPayAndRecurringScreenState
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
-        children: [
-          GlassCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'SchoolPay Radar (From Scanned Announcements)',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                if (schoolPay.isEmpty)
-                  const Text(
-                    'No payment amounts detected in announcements yet. Scan announcements in Snap.',
-                  )
-                else
-                  for (final a in schoolPay)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(a.title),
-                      subtitle: Text(
-                        a.detectedAmountsCentavos
-                            .map(AppStrings.formatPhpFromCentavos)
-                            .join(', '),
-                      ),
-                      trailing: FilledButton.tonalIcon(
-                        icon: const Icon(Icons.receipt_long_rounded, size: 16),
-                        onPressed: () => showConfirmedTransactionDialog(
-                          context: context,
-                          ref: ref,
-                          initialTitle: a.title,
-                          initialCentavos: a.detectedAmountsCentavos.first,
-                          initialCategory: 'School',
-                        ),
-                        label: const Text('Record'),
-                      ),
-                    ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          GlassCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Recurring Bills (Idempotent)',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                if (_recurring.isEmpty)
-                  const Text('No recurring expenses added yet.')
-                else
-                  for (final r in _recurring)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      onTap: () => _addOrEditRecurring(r),
-                      title: Text(r['title'] as String),
-                      subtitle: Text(
-                        '${AppStrings.formatPhpFromCentavos((r['amountCentavos'] as num).toInt())} · ${(r['category'] as String?) ?? 'Utilities'}'
-                        '${r['lastGeneratedDate'] == today ? ' · Logged Today' : ''}',
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          FilledButton.tonal(
-                            onPressed: r['lastGeneratedDate'] == today
-                                ? null
-                                : () => _postDueIdempotent(r),
-                            child: Text(
-                              r['lastGeneratedDate'] == today
-                                  ? 'Logged'
-                                  : 'Log Today',
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: 'Delete recurring bill',
-                            icon: const Icon(Icons.delete_outline_rounded),
-                            onPressed: () => _deleteRecurring(r),
-                          ),
-                        ],
-                      ),
-                    ),
-              ],
-            ),
-          ),
-        ],
+        children: widget.recurringMode
+            ? [recurringCard, const SizedBox(height: 12), schoolPayCard]
+            : [schoolPayCard, const SizedBox(height: 12), recurringCard],
       ),
     );
   }
@@ -2072,7 +2140,11 @@ class _ReceiptVaultScreenState extends ConsumerState<ReceiptVaultScreen> {
   Widget build(BuildContext context) {
     final allReceipts = ref
         .watch(transactionsProvider)
-        .where((t) => t.receiptPath != null || t.notes.contains('Receipt'))
+        .where(
+          (t) =>
+              t.receiptPath != null ||
+              t.notes.toLowerCase().contains('receipt'),
+        )
         .toList();
     final q = _search.trim().toLowerCase();
     final receipts = q.isEmpty
@@ -2085,10 +2157,12 @@ class _ReceiptVaultScreenState extends ConsumerState<ReceiptVaultScreen> {
                     r.category.toLowerCase().contains(q),
               )
               .toList();
-    final totalCentavos = receipts.fold<int>(
-      0,
-      (s, r) => s + r.amountCentavos,
-    );
+    final totalExpenseCentavos = receipts
+        .where((r) => r.type == TransactionType.expense)
+        .fold<int>(0, (s, r) => s + r.amountCentavos);
+    final totalIncomeCentavos = receipts
+        .where((r) => r.type == TransactionType.income)
+        .fold<int>(0, (s, r) => s + r.amountCentavos);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Receipt Vault')),
@@ -2121,17 +2195,17 @@ class _ReceiptVaultScreenState extends ConsumerState<ReceiptVaultScreen> {
                   children: [
                     Expanded(
                       child: FuturisticStatBox(
-                        label: 'Receipts',
-                        value: '${receipts.length}',
+                        label: 'Expense Receipts',
+                        value: Money(totalExpenseCentavos).format(),
                         icon: Icons.receipt_long_rounded,
-                        accent: AppColors.cyan,
+                        accent: AppColors.coral,
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: FuturisticStatBox(
-                        label: 'Total Value',
-                        value: Money(totalCentavos).format(),
+                        label: 'Income Slips',
+                        value: Money(totalIncomeCentavos).format(),
                         icon: Icons.payments_rounded,
                         accent: AppColors.emerald,
                       ),
@@ -2266,6 +2340,44 @@ class _ReceiptVaultScreenState extends ConsumerState<ReceiptVaultScreen> {
                             message: 'Remove "${r.title}" (${r.money.format()})?',
                           );
                           if (ok) {
+                            if ((r.type == TransactionType.savingsTransferIn ||
+                                    r.type ==
+                                        TransactionType.savingsTransferOut) &&
+                                r.savingsGoalId != null) {
+                              final goal = ref
+                                  .read(savingsGoalsProvider)
+                                  .where((g) => g.id == r.savingsGoalId)
+                                  .firstOrNull;
+                              if (goal != null) {
+                                final reversed =
+                                    r.type == TransactionType.savingsTransferIn
+                                    ? goal.savedCentavos - r.amountCentavos
+                                    : goal.savedCentavos + r.amountCentavos;
+                                if (reversed < 0) {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          'Cannot delete deposit: "${goal.name}" depends on it.',
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                  return;
+                                }
+                                await ref
+                                    .read(savingsGoalsProvider.notifier)
+                                    .upsert(
+                                      goal.copyWith(
+                                        savedCentavos: reversed.clamp(
+                                          0,
+                                          Money.maxCentavos,
+                                        ),
+                                        updatedAt: DateTime.now().toUtc(),
+                                      ),
+                                    );
+                              }
+                            }
                             await ref
                                 .read(transactionsProvider.notifier)
                                 .remove(r.id);
@@ -2350,20 +2462,25 @@ class _NoSpendCalendarScreenState extends ConsumerState<NoSpendCalendarScreen> {
   Widget build(BuildContext context) {
     final txs = ref.watch(transactionsProvider);
     final now = DateTime.now();
-    final isCurrentMonth =
-        _viewedMonth.year == now.year && _viewedMonth.month == now.month;
+    final viewedMonthStart = DateTime(_viewedMonth.year, _viewedMonth.month);
+    final currentMonthStart = DateTime(now.year, now.month);
+    final isCurrentMonth = viewedMonthStart == currentMonthStart;
+    final isFutureMonth = viewedMonthStart.isAfter(currentMonthStart);
     final daysInMonth =
         DateTime(_viewedMonth.year, _viewedMonth.month + 1, 0).day;
-    final elapsedDays = isCurrentMonth ? now.day : daysInMonth;
+    final elapsedDays = isFutureMonth
+        ? 0
+        : (isCurrentMonth ? now.day : daysInMonth);
     final leadingBlanks =
         DateTime(_viewedMonth.year, _viewedMonth.month, 1).weekday - 1;
     final discretionaryDays = <int>{};
     for (final t in txs) {
+      final local = t.occurredAt.toLocal();
       if (t.type == TransactionType.expense &&
           !t.isEssential &&
-          t.occurredAt.year == _viewedMonth.year &&
-          t.occurredAt.month == _viewedMonth.month) {
-        discretionaryDays.add(t.occurredAt.day);
+          local.year == _viewedMonth.year &&
+          local.month == _viewedMonth.month) {
+        discretionaryDays.add(local.day);
       }
     }
     final cleanDays = List.generate(
@@ -2497,14 +2614,12 @@ class _NoSpendCalendarScreenState extends ConsumerState<NoSpendCalendarScreen> {
                         (isCurrentMonth && day > now.day);
                     final isToday = isCurrentMonth && day == now.day;
                     final isSpend = discretionaryDays.contains(day);
-                    final dayTxs = txs
-                        .where(
-                          (t) =>
-                              t.occurredAt.year == _viewedMonth.year &&
-                              t.occurredAt.month == _viewedMonth.month &&
-                              t.occurredAt.day == day,
-                        )
-                        .toList();
+                    final dayTxs = txs.where((t) {
+                      final local = t.occurredAt.toLocal();
+                      return local.year == _viewedMonth.year &&
+                          local.month == _viewedMonth.month &&
+                          local.day == day;
+                    }).toList();
                     final bg = isFuture
                         ? AppColors.midnight.withValues(alpha: 0.35)
                         : (isSpend

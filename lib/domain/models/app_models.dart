@@ -153,6 +153,7 @@ class AppPreferences extends Equatable {
   }
 
   Map<String, dynamic> toJson() => {
+    'id': 'user_preferences',
     'themeModeName': themeModeName,
     'languageCode': languageCode,
     'performanceMode': performanceMode,
@@ -414,6 +415,7 @@ class TaskModel extends Equatable {
     String? title,
     String? notes,
     String? subjectId,
+    bool clearSubjectId = false,
     DateTime? dueDate,
     bool clearDueDate = false,
     TaskStatus? status,
@@ -425,6 +427,7 @@ class TaskModel extends Equatable {
     List<SubtaskItem>? subtasks,
     List<String>? attachmentIds,
     String? recurrenceRule,
+    bool clearRecurrence = false,
     String? sourceAnnouncementId,
     DateTime? updatedAt,
     int? version,
@@ -433,7 +436,7 @@ class TaskModel extends Equatable {
       id: id,
       title: title ?? this.title,
       notes: notes ?? this.notes,
-      subjectId: subjectId ?? this.subjectId,
+      subjectId: clearSubjectId ? null : (subjectId ?? this.subjectId),
       dueDate: clearDueDate ? null : (dueDate ?? this.dueDate),
       status: status ?? this.status,
       priority: priority ?? this.priority,
@@ -444,7 +447,8 @@ class TaskModel extends Equatable {
       estimatedMinutes: estimatedMinutes ?? this.estimatedMinutes,
       subtasks: subtasks ?? this.subtasks,
       attachmentIds: attachmentIds ?? this.attachmentIds,
-      recurrenceRule: recurrenceRule ?? this.recurrenceRule,
+      recurrenceRule:
+          clearRecurrence ? null : (recurrenceRule ?? this.recurrenceRule),
       sourceAnnouncementId: sourceAnnouncementId ?? this.sourceAnnouncementId,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,

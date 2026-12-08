@@ -12,6 +12,7 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/glass_card.dart';
 import '../../data/repositories/app_repositories.dart';
+import '../../domain/academic/academic_engines.dart';
 import '../../domain/models/app_models.dart';
 import '../../domain/nlp/language_intelligence.dart';
 import '../../platform/ocr_adapter.dart';
@@ -22,7 +23,9 @@ const _uuid = Uuid();
 
 /// #1 SmartSnap, #2 Announcement Scanner, #3 Extraction, #9 Language Intelligence, #17 Requirements.
 class AnnouncementScannerScreen extends ConsumerStatefulWidget {
-  const AnnouncementScannerScreen({super.key});
+  const AnnouncementScannerScreen({super.key, this.initialText});
+
+  final String? initialText;
 
   @override
   ConsumerState<AnnouncementScannerScreen> createState() =>
@@ -38,9 +41,22 @@ class _AnnouncementScannerScreenState
 
   Uint8List? _previewBytes;
   bool _scanning = false;
+  bool _saving = false;
+  bool _titleManuallyEdited = false;
   String? _statusMsg;
   ExtractedAnnouncementDraft? _draft;
   DateTime? _overrideDueDate;
+
+  @override
+  void initState() {
+    super.initState();
+    final init = widget.initialText?.trim();
+    if (init != null && init.isNotEmpty) {
+      _textCtrl.text = init;
+      _draft = LanguageIntelligence.parseAnnouncement(init);
+      _titleCtrl.text = _draft!.suggestedTitle;
+    }
+  }
 
   Future<void> _pickAndScan(ImageSource source) async {
     try {
@@ -93,6 +109,9 @@ class _AnnouncementScannerScreenState
     setState(() {
       _previewBytes = nextBytes;
       _scanning = true;
+      _draft = null;
+      _overrideDueDate = null;
+      _titleManuallyEdited = false;
       _statusMsg = 'Rotated 90° — re-scanning locally...';
     });
     final res = await _ocr.extractTextFromBytes(nextBytes);
@@ -113,63 +132,73 @@ class _AnnouncementScannerScreenState
     final draft = LanguageIntelligence.parseAnnouncement(_textCtrl.text);
     setState(() {
       _draft = draft;
-      if (_titleCtrl.text.trim().isEmpty) {
+      if (!_titleManuallyEdited || _titleCtrl.text.trim().isEmpty) {
         _titleCtrl.text = draft.suggestedTitle;
       }
     });
   }
 
   Future<void> _confirmAndSave() async {
-    final draft =
-        _draft ?? LanguageIntelligence.parseAnnouncement(_textCtrl.text);
-    final now = DateTime.now().toUtc();
-    final annId = _uuid.v4();
-    final title = _titleCtrl.text.trim().isEmpty
-        ? draft.suggestedTitle
-        : _titleCtrl.text.trim();
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      final draft =
+          _draft ?? LanguageIntelligence.parseAnnouncement(_textCtrl.text);
+      final now = DateTime.now().toUtc();
+      final annId = _uuid.v4();
+      final title = _titleCtrl.text.trim().isEmpty
+          ? draft.suggestedTitle
+          : _titleCtrl.text.trim();
 
-    await ref
-        .read(announcementsProvider.notifier)
-        .upsert(
-          AnnouncementModel(
-            id: annId,
-            title: title,
-            rawText: _textCtrl.text.trim(),
-            sourceLabel: _previewBytes != null
-                ? 'Scanned Image + Draft'
-                : 'Manual Text',
-            detectedDates: draft.detectedDates
-                .map((d) => d.toIso8601String())
-                .toList(),
-            detectedAmountsCentavos: draft.detectedAmountsCentavos,
-            detectedRequirements: draft.requirements,
-            createdAt: now,
+      await ref
+          .read(announcementsProvider.notifier)
+          .upsert(
+            AnnouncementModel(
+              id: annId,
+              title: title,
+              rawText: _textCtrl.text.trim(),
+              sourceLabel: _previewBytes != null
+                  ? 'Scanned Image + Draft'
+                  : 'Manual Text',
+              detectedDates: draft.detectedDates
+                  .map((d) => d.toIso8601String())
+                  .toList(),
+              detectedAmountsCentavos: draft.detectedAmountsCentavos,
+              detectedRequirements: draft.requirements,
+              createdAt: now,
+            ),
+          );
+
+      final dueDate =
+          _overrideDueDate ??
+          (draft.detectedDates.isNotEmpty ? draft.detectedDates.first : null);
+      final taskDraft = TaskModel(
+        id: _uuid.v4(),
+        title: title,
+        notes: _textCtrl.text.trim(),
+        dueDate: dueDate,
+        subtasks: draft.requirements
+            .map((r) => SubtaskItem(id: _uuid.v4(), title: r))
+            .toList(),
+        sourceAnnouncementId: annId,
+        createdAt: now,
+        updatedAt: now,
+      );
+      final task = taskDraft.copyWith(
+        priority: SmartPriorityEngine.evaluate(taskDraft).effectivePriority,
+      );
+      await ref.read(tasksProvider.notifier).upsert(task);
+      await recordTaskHistory(ref, task, 'created_from_snap');
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Saved to Announcement Vault & created Task draft!'),
           ),
         );
-
-    final task = TaskModel(
-      id: _uuid.v4(),
-      title: title,
-      notes: _textCtrl.text.trim(),
-      dueDate:
-          _overrideDueDate ??
-          (draft.detectedDates.isNotEmpty ? draft.detectedDates.first : null),
-      subtasks: draft.requirements
-          .map((r) => SubtaskItem(id: _uuid.v4(), title: r))
-          .toList(),
-      sourceAnnouncementId: annId,
-      createdAt: now,
-      updatedAt: now,
-    );
-    await ref.read(tasksProvider.notifier).upsert(task);
-    await recordTaskHistory(ref, task, 'created_from_snap');
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Saved to Announcement Vault & created Task draft!'),
-        ),
-      );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -231,6 +260,7 @@ class _AnnouncementScannerScreenState
                           _previewBytes = null;
                           _textCtrl.clear();
                           _titleCtrl.clear();
+                          _titleManuallyEdited = false;
                           _draft = null;
                           _overrideDueDate = null;
                           _statusMsg = null;
@@ -276,6 +306,8 @@ class _AnnouncementScannerScreenState
                   decoration: const InputDecoration(
                     labelText: 'Title (Editable)',
                   ),
+                  onChanged: (v) =>
+                      _titleManuallyEdited = v.trim().isNotEmpty,
                 ),
                 const SizedBox(height: 10),
                 TextField(
@@ -356,12 +388,92 @@ class _AnnouncementScannerScreenState
                         ),
                       ),
                       FilledButton.icon(
-                        onPressed: _textCtrl.text.trim().isEmpty
+                        onPressed: (_saving || _textCtrl.text.trim().isEmpty)
                             ? null
                             : _confirmAndSave,
                         icon: const Icon(Icons.check_rounded),
                         label: const Text('Confirm & Save to Vault + Task'),
                       ),
+                      if (draft.suggestedEventKind != null)
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.event_available_rounded),
+                          onPressed: () async {
+                            final kind = draft.suggestedEventKind!;
+                            final rawDate =
+                                _overrideDueDate ??
+                                (draft.detectedDates.isNotEmpty
+                                    ? draft.detectedDates.first.toLocal()
+                                    : DateTime.now());
+                            final dateOnly = DateTime(
+                              rawDate.year,
+                              rawDate.month,
+                              rawDate.day,
+                            );
+                            final startMin =
+                                draft.detectedTimeMinutes ?? 9 * 60;
+                            final title = _titleCtrl.text.trim().isEmpty
+                                ? draft.suggestedTitle
+                                : _titleCtrl.text.trim();
+                            await ref
+                                .read(schedulesProvider.notifier)
+                                .upsert(
+                                  ScheduleEntryModel(
+                                    id: _uuid.v4(),
+                                    title: title,
+                                    dayOfWeek: dateOnly.weekday,
+                                    startMinutes: startMin,
+                                    endMinutes: (startMin + 60).clamp(
+                                      startMin + 15,
+                                      23 * 60 + 59,
+                                    ),
+                                    kind: kind,
+                                    specificDate: dateOnly,
+                                    updatedAt: DateTime.now().toUtc(),
+                                  ),
+                                );
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Added ${kind.toUpperCase()} to SmartCalendar.',
+                                  ),
+                                  action: SnackBarAction(
+                                    label: 'Calendar',
+                                    onPressed: () =>
+                                        context.push('/academic/schedule'),
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                          label: Text(
+                            'Add ${draft.suggestedEventKind!.toUpperCase()} to Calendar',
+                          ),
+                        ),
+                      if (draft.detectedAmountsCentavos.isNotEmpty)
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.payments_rounded),
+                          onPressed: () => showConfirmedTransactionDialog(
+                            context: context,
+                            ref: ref,
+                            initialType: TransactionType.expense,
+                            initialCentavos:
+                                draft.detectedAmountsCentavos.first,
+                            initialTitle: _titleCtrl.text.trim().isEmpty
+                                ? draft.suggestedTitle
+                                : _titleCtrl.text.trim(),
+                            initialCategory: 'School Fees',
+                          ),
+                          label: Text(
+                            'Log Expense (${AppStrings.formatPhpFromCentavos(draft.detectedAmountsCentavos.first)})',
+                          ),
+                        ),
+                      if (draft.isCancellation)
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.difference_rounded),
+                          onPressed: () => context.push('/snap/update'),
+                          label: const Text('Cancellation? Check SmartUpdate'),
+                        ),
                     ],
                   ),
                 ],
@@ -390,6 +502,7 @@ class _SnapMergeScreenState extends State<SnapMergeScreen> {
     TextEditingController(),
   ];
   String _merged = '';
+  bool _scanning = false;
 
   @override
   void dispose() {
@@ -400,6 +513,8 @@ class _SnapMergeScreenState extends State<SnapMergeScreen> {
   }
 
   Future<void> _scanIntoSlot() async {
+    if (_scanning) return;
+    setState(() => _scanning = true);
     try {
       final picked = await _picker.pickImage(
         source: ImageSource.gallery,
@@ -408,7 +523,17 @@ class _SnapMergeScreenState extends State<SnapMergeScreen> {
       if (picked == null) return;
       final bytes = await picked.readAsBytes();
       final res = await _ocr.extractTextFromBytes(bytes, filePath: picked.path);
-      if (!mounted || !res.ok || res.text.trim().isEmpty) return;
+      if (!mounted) return;
+      if (!res.ok || res.text.trim().isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              res.errorMessage ?? 'No readable text found in screenshot.',
+            ),
+          ),
+        );
+        return;
+      }
       setState(() {
         final emptyIdx = _ctrls.indexWhere((c) => c.text.trim().isEmpty);
         if (emptyIdx != -1) {
@@ -417,7 +542,15 @@ class _SnapMergeScreenState extends State<SnapMergeScreen> {
           _ctrls.add(TextEditingController(text: res.text));
         }
       });
-    } catch (_) {}
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Screenshot OCR failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _scanning = false);
+    }
   }
 
   void _addCapture() {
@@ -533,9 +666,9 @@ class _SnapMergeScreenState extends State<SnapMergeScreen> {
                 label: const Text('Merge & Deduplicate Preserving Order'),
               ),
               OutlinedButton.icon(
-                onPressed: _scanIntoSlot,
+                onPressed: _scanning ? null : _scanIntoSlot,
                 icon: const Icon(Icons.document_scanner_rounded),
-                label: const Text('Scan Screenshot'),
+                label: Text(_scanning ? 'Scanning...' : 'Scan Screenshot'),
               ),
               OutlinedButton.icon(
                 onPressed: _addCapture,
@@ -549,6 +682,10 @@ class _SnapMergeScreenState extends State<SnapMergeScreen> {
               ),
             ],
           ),
+          if (_scanning) ...[
+            const SizedBox(height: 10),
+            const LinearProgressIndicator(),
+          ],
           if (_merged.isNotEmpty) ...[
             const SizedBox(height: 12),
             GlassCard(
@@ -587,16 +724,28 @@ class _SnapMergeScreenState extends State<SnapMergeScreen> {
                   const SizedBox(height: 8),
                   SelectableText(_merged),
                   const SizedBox(height: 10),
-                  FilledButton.tonalIcon(
-                    onPressed: () => context.push(
-                      '/academic/reviewer',
-                      extra: {
-                        'title': 'Merged Captures',
-                        'sourceText': _merged,
-                      },
-                    ),
-                    icon: const Icon(Icons.auto_fix_high_rounded),
-                    label: const Text('Send to Reviewer Maker'),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: () => context.push(
+                          '/academic/reviewer',
+                          extra: {
+                            'title': 'Merged Captures',
+                            'sourceText': _merged,
+                          },
+                        ),
+                        icon: const Icon(Icons.auto_fix_high_rounded),
+                        label: const Text('Send to Reviewer Maker'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () =>
+                            context.push('/snap/announcement', extra: _merged),
+                        icon: const Icon(Icons.document_scanner_rounded),
+                        label: const Text('Send to Scanner'),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -619,6 +768,9 @@ class SmartUpdateScreen extends ConsumerStatefulWidget {
 class _SmartUpdateScreenState extends ConsumerState<SmartUpdateScreen> {
   final _ctrl = TextEditingController();
   List<SmartUpdateDiff> _diffs = [];
+  List<({ScheduleEntryModel entry, String summary, DateTime? newDate, int? newStartMin, bool cancel})>
+      _scheduleDiffs = [];
+  int? _applyingIndex;
 
   @override
   void dispose() {
@@ -626,9 +778,90 @@ class _SmartUpdateScreenState extends ConsumerState<SmartUpdateScreen> {
     super.dispose();
   }
 
+  List<
+    ({
+      ScheduleEntryModel entry,
+      String summary,
+      DateTime? newDate,
+      int? newStartMin,
+      bool cancel,
+    })
+  >
+  _detectScheduleUpdates(
+    String text,
+    List<ScheduleEntryModel> schedules,
+  ) {
+    final lower = text.toLowerCase().trim();
+    if (lower.isEmpty) return const [];
+    final parsed = LanguageIntelligence.parseAnnouncement(text);
+    final isCancel = parsed.isCancellation;
+    final proposedDate = parsed.detectedDates.isNotEmpty
+        ? parsed.detectedDates.first
+        : null;
+    final proposedMin = parsed.detectedTimeMinutes;
+    if (!isCancel && proposedDate == null && proposedMin == null) {
+      return const [];
+    }
+    const stop = {
+      'moved',
+      'cancelled',
+      'canceled',
+      'rescheduled',
+      'postponed',
+      'exam',
+      'quiz',
+      'class',
+      'event',
+      'meeting',
+      'the',
+      'and',
+      'for',
+      'to',
+    };
+    final tokens = lower
+        .split(RegExp(r'\s+'))
+        .map((w) => w.replaceAll(RegExp(r'[^a-z0-9]'), ''))
+        .where((w) => w.length > 2 && !stop.contains(w))
+        .toSet();
+    final out = <
+      ({
+        ScheduleEntryModel entry,
+        String summary,
+        DateTime? newDate,
+        int? newStartMin,
+        bool cancel,
+      })
+    >[];
+    for (final s in schedules) {
+      final sLower = s.title.toLowerCase();
+      final sTokens = sLower
+          .split(RegExp(r'\s+'))
+          .map((w) => w.replaceAll(RegExp(r'[^a-z0-9]'), ''))
+          .where((w) => w.length > 2 && !stop.contains(w))
+          .toSet();
+      final hits = sTokens.intersection(tokens).length;
+      if (lower.contains(sLower) || hits >= 2 || (sTokens.length == 1 && hits == 1)) {
+        final summary = isCancel
+            ? 'Cancel/remove "${s.title}" (${s.kind.toUpperCase()})?'
+            : 'Update "${s.title}" (${s.kind.toUpperCase()}) -> '
+                '${proposedDate != null ? AppStrings.formatDate(proposedDate) : 'keep date'}'
+                '${proposedMin != null ? ' at ${proposedMin ~/ 60}:${(proposedMin % 60).toString().padLeft(2, '0')}' : ''}';
+        out.add((
+          entry: s,
+          summary: summary,
+          newDate: proposedDate,
+          newStartMin: proposedMin,
+          cancel: isCancel,
+        ));
+      }
+    }
+    return out;
+  }
+
   @override
   Widget build(BuildContext context) {
     final tasks = ref.watch(tasksProvider);
+    final schedules = ref.watch(schedulesProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('SmartUpdate Diff Check')),
       body: ListView(
@@ -655,29 +888,36 @@ class _SmartUpdateScreenState extends ConsumerState<SmartUpdateScreen> {
                       newAnnouncementText: _ctrl.text,
                       existingTasks: tasks,
                     );
+                    _scheduleDiffs = _detectScheduleUpdates(
+                      _ctrl.text,
+                      schedules,
+                    );
                   });
                 },
-                label: const Text('Check Matching Tasks for Changes'),
+                label: const Text('Check Tasks & Schedule for Changes'),
               ),
-              if (_ctrl.text.isNotEmpty || _diffs.isNotEmpty)
+              if (_ctrl.text.isNotEmpty ||
+                  _diffs.isNotEmpty ||
+                  _scheduleDiffs.isNotEmpty)
                 TextButton.icon(
                   icon: const Icon(Icons.clear_rounded),
                   onPressed: () => setState(() {
                     _ctrl.clear();
                     _diffs = [];
+                    _scheduleDiffs = [];
                   }),
                   label: const Text('Clear'),
                 ),
             ],
           ),
           const SizedBox(height: 12),
-          if (_diffs.isEmpty)
+          if (_diffs.isEmpty && _scheduleDiffs.isEmpty)
             const GlassCard(
               child: Text(
-                'No matching deadline shifts or cancellations detected.',
+                'No matching deadline or schedule changes detected.',
               ),
             )
-          else
+          else ...[
             for (int di = 0; di < _diffs.length; di++)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -693,51 +933,166 @@ class _SmartUpdateScreenState extends ConsumerState<SmartUpdateScreen> {
                       const SizedBox(height: 8),
                       FilledButton.tonalIcon(
                         icon: const Icon(Icons.check_rounded),
-                        onPressed: () async {
-                          final messenger = ScaffoldMessenger.of(context);
-                          final d = _diffs[di];
-                          final prev = d.task;
-                          final next = d.proposeCancel
-                              ? d.task.copyWith(
-                                  status: TaskStatus.archived,
-                                  updatedAt: DateTime.now().toUtc(),
-                                  version: d.task.version + 1,
-                                )
-                              : d.task.copyWith(
-                                  dueDate: d.proposedDueDate,
-                                  updatedAt: DateTime.now().toUtc(),
-                                  version: d.task.version + 1,
-                                );
-                          await ref.read(tasksProvider.notifier).upsert(next);
-                          await recordTaskHistory(ref, next, 'smart_update');
-                          if (mounted) {
-                            setState(() => _diffs.removeAt(di));
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text('Updated "${prev.title}".'),
-                                action: SnackBarAction(
-                                  label: 'Undo',
-                                  onPressed: () async {
-                                    await ref
-                                        .read(tasksProvider.notifier)
-                                        .upsert(prev);
-                                    await recordTaskHistory(
-                                      ref,
-                                      prev,
-                                      'smart_update_undo',
+                        onPressed: _applyingIndex == di
+                            ? null
+                            : () async {
+                                setState(() => _applyingIndex = di);
+                                try {
+                                  final messenger = ScaffoldMessenger.of(
+                                    context,
+                                  );
+                                  final d = _diffs[di];
+                                  final prev = d.task;
+                                  final next = d.proposeCancel
+                                      ? d.task.copyWith(
+                                          status: TaskStatus.archived,
+                                          updatedAt: DateTime.now().toUtc(),
+                                          version: d.task.version + 1,
+                                        )
+                                      : d.task.copyWith(
+                                          dueDate: d.proposedDueDate,
+                                          updatedAt: DateTime.now().toUtc(),
+                                          version: d.task.version + 1,
+                                        );
+                                  await ref
+                                      .read(tasksProvider.notifier)
+                                      .upsert(next);
+                                  await recordTaskHistory(
+                                    ref,
+                                    next,
+                                    'smart_update',
+                                  );
+                                  if (mounted) {
+                                    setState(() => _diffs.removeAt(di));
+                                    messenger.showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          'Updated "${prev.title}".',
+                                        ),
+                                        action: SnackBarAction(
+                                          label: 'Undo',
+                                          onPressed: () async {
+                                            final undone = prev.copyWith(
+                                              updatedAt: DateTime.now().toUtc(),
+                                              version: next.version + 1,
+                                            );
+                                            await ref
+                                                .read(tasksProvider.notifier)
+                                                .upsert(undone);
+                                            await recordTaskHistory(
+                                              ref,
+                                              undone,
+                                              'smart_update_undo',
+                                            );
+                                          },
+                                        ),
+                                      ),
                                     );
-                                  },
-                                ),
-                              ),
-                            );
-                          }
-                        },
+                                  }
+                                } finally {
+                                  if (mounted) {
+                                    setState(() => _applyingIndex = null);
+                                  }
+                                }
+                              },
                         label: const Text('Confirm & Apply Change'),
                       ),
                     ],
                   ),
                 ),
               ),
+            for (int si = 0; si < _scheduleDiffs.length; si++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: GlassCard(
+                  borderColor: AppColors.cyan,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _scheduleDiffs[si].summary,
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 8),
+                      FilledButton.tonalIcon(
+                        icon: const Icon(Icons.event_repeat_rounded),
+                        onPressed: _applyingIndex == (1000 + si)
+                            ? null
+                            : () async {
+                                setState(() => _applyingIndex = 1000 + si);
+                                try {
+                                  final messenger = ScaffoldMessenger.of(
+                                    context,
+                                  );
+                                  final sd = _scheduleDiffs[si];
+                                  final prev = sd.entry;
+                                  if (sd.cancel) {
+                                    await ref
+                                        .read(schedulesProvider.notifier)
+                                        .remove(prev.id);
+                                  } else {
+                                    final nextDate =
+                                        sd.newDate ?? prev.specificDate;
+                                    final start =
+                                        sd.newStartMin ?? prev.startMinutes;
+                                    final dur = (prev.endMinutes -
+                                            prev.startMinutes)
+                                        .clamp(30, 360);
+                                    await ref
+                                        .read(schedulesProvider.notifier)
+                                        .upsert(
+                                          ScheduleEntryModel(
+                                            id: prev.id,
+                                            title: prev.title,
+                                            subjectId: prev.subjectId,
+                                            dayOfWeek:
+                                                nextDate?.weekday ??
+                                                prev.dayOfWeek,
+                                            startMinutes: start,
+                                            endMinutes: (start + dur).clamp(
+                                              start + 15,
+                                              23 * 60 + 59,
+                                            ),
+                                            room: prev.room,
+                                            kind: prev.kind,
+                                            specificDate: nextDate,
+                                            updatedAt: DateTime.now().toUtc(),
+                                          ),
+                                        );
+                                  }
+                                  if (mounted) {
+                                    setState(
+                                      () => _scheduleDiffs.removeAt(si),
+                                    );
+                                    messenger.showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          sd.cancel
+                                              ? 'Removed "${prev.title}".'
+                                              : 'Updated schedule "${prev.title}".',
+                                        ),
+                                        action: SnackBarAction(
+                                          label: 'Undo',
+                                          onPressed: () => ref
+                                              .read(schedulesProvider.notifier)
+                                              .upsert(prev),
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                } finally {
+                                  if (mounted) {
+                                    setState(() => _applyingIndex = null);
+                                  }
+                                }
+                              },
+                        label: const Text('Apply Schedule Update'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
         ],
       ),
     );
@@ -1486,14 +1841,23 @@ class _SmartVoiceScreenState extends ConsumerState<SmartVoiceScreen>
                           children: [
                             FilledButton.tonalIcon(
                               icon: const Icon(Icons.payments_rounded),
-                              onPressed: () => showConfirmedTransactionDialog(
-                                context: context,
-                                ref: ref,
-                                initialType: financeDraft.type,
-                                initialCentavos: financeDraft.centavos,
-                                initialTitle: financeDraft.title,
-                                initialCategory: financeDraft.category,
-                              ),
+                              onPressed: () async {
+                                final saved =
+                                    await showConfirmedTransactionDialog(
+                                      context: context,
+                                      ref: ref,
+                                      initialType: financeDraft.type,
+                                      initialCentavos: financeDraft.centavos,
+                                      initialTitle: financeDraft.title,
+                                      initialCategory: financeDraft.category,
+                                    );
+                                if (saved && mounted) {
+                                  setState(() {
+                                    _transcriptCtrl.clear();
+                                    _liveHeard = '';
+                                  });
+                                }
+                              },
                               label: Text(
                                 'Confirm as ${financeDraft.type.name} (${financeDraft.category})',
                               ),
@@ -1503,14 +1867,27 @@ class _SmartVoiceScreenState extends ConsumerState<SmartVoiceScreen>
                               onPressed: () async {
                                 final messenger = ScaffoldMessenger.of(context);
                                 final now = DateTime.now().toUtc();
-                                final t = TaskModel(
+                                final draftTask = TaskModel(
                                   id: _uuid.v4(),
                                   title: taskDraft.suggestedTitle,
                                   dueDate: taskDraft.detectedDates.isNotEmpty
                                       ? taskDraft.detectedDates.first
                                       : null,
+                                  subtasks: taskDraft.requirements
+                                      .map(
+                                        (r) => SubtaskItem(
+                                          id: _uuid.v4(),
+                                          title: r,
+                                        ),
+                                      )
+                                      .toList(),
                                   createdAt: now,
                                   updatedAt: now,
+                                );
+                                final t = draftTask.copyWith(
+                                  priority: SmartPriorityEngine.evaluate(
+                                    draftTask,
+                                  ).effectivePriority,
                                 );
                                 await ref
                                     .read(tasksProvider.notifier)
@@ -1534,6 +1911,60 @@ class _SmartVoiceScreenState extends ConsumerState<SmartVoiceScreen>
                               },
                               label: const Text('Save as Task'),
                             ),
+                            if (taskDraft.suggestedEventKind != null)
+                              OutlinedButton.icon(
+                                icon: const Icon(Icons.event_available_rounded),
+                                onPressed: () async {
+                                  final messenger = ScaffoldMessenger.of(
+                                    context,
+                                  );
+                                  final kind = taskDraft.suggestedEventKind!;
+                                  final rawDate =
+                                      taskDraft.detectedDates.isNotEmpty
+                                      ? taskDraft.detectedDates.first.toLocal()
+                                      : DateTime.now();
+                                  final dateOnly = DateTime(
+                                    rawDate.year,
+                                    rawDate.month,
+                                    rawDate.day,
+                                  );
+                                  final startMin =
+                                      taskDraft.detectedTimeMinutes ?? 9 * 60;
+                                  await ref
+                                      .read(schedulesProvider.notifier)
+                                      .upsert(
+                                        ScheduleEntryModel(
+                                          id: _uuid.v4(),
+                                          title: taskDraft.suggestedTitle,
+                                          dayOfWeek: dateOnly.weekday,
+                                          startMinutes: startMin,
+                                          endMinutes: (startMin + 60).clamp(
+                                            startMin + 15,
+                                            23 * 60 + 59,
+                                          ),
+                                          kind: kind,
+                                          specificDate: dateOnly,
+                                          updatedAt: DateTime.now().toUtc(),
+                                        ),
+                                      );
+                                  if (mounted) {
+                                    setState(() {
+                                      _transcriptCtrl.clear();
+                                      _liveHeard = '';
+                                    });
+                                    messenger.showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          'Added ${kind.toUpperCase()} to SmartCalendar.',
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                },
+                                label: Text(
+                                  'Add ${taskDraft.suggestedEventKind!.toUpperCase()} to Calendar',
+                                ),
+                              ),
                           ],
                         ),
                       ],
@@ -1575,11 +2006,7 @@ class _AskSnapScreenState extends ConsumerState<AskSnapScreen> {
     super.dispose();
   }
 
-  Future<void> _toggleAskMic(
-    List<TaskModel> tasks,
-    List<ScheduleEntryModel> schedules,
-    List<LedgerTransactionModel> txs,
-  ) async {
+  Future<void> _toggleAskMic() async {
     if (_listeningQuery) {
       await _speech.stopListening();
       if (mounted) setState(() => _listeningQuery = false);
@@ -1605,9 +2032,9 @@ class _AskSnapScreenState extends ConsumerState<AskSnapScreen> {
               if (trimmed.isNotEmpty) {
                 _answer = LanguageIntelligence.answerLocalQuery(
                   query: trimmed,
-                  tasks: tasks,
-                  schedules: schedules,
-                  transactions: txs,
+                  tasks: ref.read(tasksProvider),
+                  schedules: ref.read(schedulesProvider),
+                  transactions: ref.read(transactionsProvider),
                 );
               }
             }
@@ -1642,21 +2069,16 @@ class _AskSnapScreenState extends ConsumerState<AskSnapScreen> {
     }
   }
 
-  void _runQuery(
-    List<TaskModel> tasks,
-    List<ScheduleEntryModel> schedules,
-    List<LedgerTransactionModel> txs, [
-    String? overridePrompt,
-  ]) {
+  void _runQuery([String? overridePrompt]) {
     if (overridePrompt != null) {
       _queryCtrl.text = overridePrompt;
     }
     setState(() {
       _answer = LanguageIntelligence.answerLocalQuery(
         query: _queryCtrl.text,
-        tasks: tasks,
-        schedules: schedules,
-        transactions: txs,
+        tasks: ref.read(tasksProvider),
+        schedules: ref.read(schedulesProvider),
+        transactions: ref.read(transactionsProvider),
       );
     });
   }
@@ -1737,10 +2159,10 @@ class _AskSnapScreenState extends ConsumerState<AskSnapScreen> {
                   _listeningQuery ? Icons.stop_rounded : Icons.mic_rounded,
                   color: _listeningQuery ? AppColors.coral : AppColors.cyan,
                 ),
-                onPressed: () => _toggleAskMic(tasks, schedules, txs),
+                onPressed: _toggleAskMic,
               ),
             ),
-            onSubmitted: (_) => _runQuery(tasks, schedules, txs),
+            onSubmitted: (_) => _runQuery(),
           ),
           const SizedBox(height: 8),
           Wrap(
@@ -1751,7 +2173,7 @@ class _AskSnapScreenState extends ConsumerState<AskSnapScreen> {
                 ActionChip(
                   avatar: const Icon(Icons.bolt_rounded, size: 16),
                   label: Text(p),
-                  onPressed: () => _runQuery(tasks, schedules, txs, p),
+                  onPressed: () => _runQuery(p),
                 ),
             ],
           ),
@@ -1761,7 +2183,7 @@ class _AskSnapScreenState extends ConsumerState<AskSnapScreen> {
             runSpacing: 8,
             children: [
               FilledButton.icon(
-                onPressed: () => _runQuery(tasks, schedules, txs),
+                onPressed: () => _runQuery(),
                 icon: const Icon(Icons.auto_awesome_rounded),
                 label: const Text('Ask Local Data'),
               ),
@@ -1824,6 +2246,7 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
   final _picker = ImagePicker();
   final _rawCtrl = TextEditingController();
   Uint8List? _imageBytes;
+  String? _imagePath;
   bool _scanning = false;
   String _status =
       'Import a receipt or GCash/Maya screenshot. Parsed locally as an editable draft only — DeadlineSnap never accesses accounts or verifies payments.';
@@ -1841,6 +2264,7 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
       }
       setState(() {
         _imageBytes = bytes;
+        _imagePath = f.path;
         _scanning = true;
         _status = 'Running local receipt OCR...';
       });
@@ -1969,6 +2393,7 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
                       TextButton.icon(
                         onPressed: () => setState(() {
                           _imageBytes = null;
+                          _imagePath = null;
                           _rawCtrl.clear();
                         }),
                         icon: const Icon(Icons.clear_rounded),
@@ -2014,6 +2439,7 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
                         initialType: TransactionType.expense,
                         initialTitle: parsed.suggestedTitle,
                         initialCentavos: totalCentavos,
+                        initialReceiptPath: _imagePath,
                         initialNotes: 'Receipt Draft (Unverified Screenshot)',
                       ),
                       icon: const Icon(Icons.north_east_rounded),
@@ -2031,6 +2457,7 @@ class _ReceiptScannerScreenState extends ConsumerState<ReceiptScannerScreen> {
                         initialTitle: parsed.suggestedTitle,
                         initialCentavos: totalCentavos,
                         initialCategory: 'Allowance',
+                        initialReceiptPath: _imagePath,
                         initialNotes:
                             'Receipt / Transfer Draft (Unverified Screenshot)',
                       ),

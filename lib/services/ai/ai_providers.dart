@@ -470,7 +470,9 @@ class OllamaLocalAdapter implements AiProvider {
 
 final aiRouterProvider = Provider<AiRouter>((ref) {
   final db = ref.watch(appDatabaseProvider);
-  final prefs = ref.watch(preferencesProvider);
+  final userConsented = ref.watch(
+    preferencesProvider.select((p) => p.aiCloudConsent),
+  );
   final cloudProviders = AiProviderRegistry.catalog
       .where((s) => s.isCloud)
       .map(
@@ -483,11 +485,12 @@ final aiRouterProvider = Provider<AiRouter>((ref) {
   final policyConfigs = <String, AiProviderPolicyConfig>{
     for (final spec in AiProviderRegistry.catalog.where((s) => s.isCloud))
       spec.id: AiProviderPolicyConfig(
-        enabled: gatewayReady && AiProviderRegistry.gatewayCloudIds.contains(spec.id),
+        enabled:
+            gatewayReady && AiProviderRegistry.gatewayCloudIds.contains(spec.id),
         adultAdminApproved:
             gatewayReady && AiProviderRegistry.gatewayCloudIds.contains(spec.id),
         verifiedZeroCost: spec.isZeroCostEligible,
-        userConsented: prefs.aiCloudConsent,
+        userConsented: userConsented,
       ),
   };
 

@@ -114,15 +114,18 @@ class InMemoryAppDatabase implements AppDatabase {
       throw const FormatException('Invalid backup: missing collections map.');
     }
     for (final store in StorageStores.allStores) {
+      await clearStore(store);
       final items = collections[store];
       if (items == null) continue;
       if (items is! List) {
         throw FormatException('Invalid backup collection: $store');
       }
-      await clearStore(store);
       for (final item in items) {
         final map = Map<String, dynamic>.from(item as Map);
-        final id = (map['id'] ?? 'singleton').toString();
+        final fallbackId = store == StorageStores.preferences
+            ? 'user_preferences'
+            : 'singleton';
+        final id = (map['id'] ?? fallbackId).toString();
         await putRecord(store, id, map);
       }
     }

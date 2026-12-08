@@ -16,13 +16,20 @@ import '../../core/widgets/glass_card.dart';
 import '../../data/repositories/app_repositories.dart';
 import '../../data/storage/app_database.dart';
 import '../../domain/models/app_models.dart';
+import '../../domain/nlp/language_intelligence.dart';
 
 const _uuid = Uuid();
 
 class GroupBundleValidation {
   const GroupBundleValidation._();
 
-  /// #86 Strict PeerSync validation for untrusted JSON/QR payloads.
+  static String _cleanStr(dynamic val, {int maxLen = 200, String fallback = ''}) {
+    final s = (val?.toString() ?? '').trim();
+    if (s.isEmpty) return fallback;
+    return s.length > maxLen ? s.substring(0, maxLen) : s;
+  }
+
+  /// #86 Strict PeerSync validation & sanitization for untrusted JSON/QR payloads.
   static Map<String, dynamic> validatePeerSyncPayload(String raw) {
     if (raw.length > 512 * 1024) {
       throw const FormatException('PeerSync payload exceeds 512 KB limit.');
@@ -45,7 +52,85 @@ class GroupBundleValidation {
         throw const FormatException('Invite or PeerSync payload has expired.');
       }
     }
-    return decoded;
+
+    final rawInvite = _cleanStr(decoded['inviteCode'], maxLen: 24, fallback: 'PEERSYNC');
+    final safeInvite = rawInvite.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
+
+    final rawTasks = decoded['tasks'];
+    if (rawTasks != null && rawTasks is! List) {
+      throw const FormatException('Invalid tasks list in PeerSync payload.');
+    }
+    final safeTasks = <Map<String, dynamic>>[];
+    for (final item in (rawTasks as List? ?? const []).take(500)) {
+      if (item is! Map) continue;
+      final title = _cleanStr(item['title'], maxLen: 200);
+      if (title.isEmpty) continue;
+      safeTasks.add({
+        'id': _cleanStr(item['id'], maxLen: 64, fallback: _uuid.v4()),
+        'title': title,
+        'assignee': _cleanStr(item['assignee'], maxLen: 80, fallback: 'Member'),
+        'done': item['done'] == true,
+      });
+    }
+
+    final rawContribs = decoded['contributions'];
+    if (rawContribs != null && rawContribs is! List) {
+      throw const FormatException('Invalid contributions list in PeerSync payload.');
+    }
+    final safeContribs = <Map<String, dynamic>>[];
+    for (final item in (rawContribs as List? ?? const []).take(500)) {
+      if (item is! Map) continue;
+      final member = _cleanStr(item['member'], maxLen: 80);
+      final centavos = (item['centavos'] is num)
+          ? (item['centavos'] as num).toInt()
+          : -1;
+      if (member.isEmpty || centavos <= 0) continue;
+      safeContribs.add({
+        'member': member,
+        'centavos': centavos,
+        'recordedAt': _cleanStr(
+          item['recordedAt'],
+          maxLen: 40,
+          fallback: DateTime.now().toUtc().toIso8601String(),
+        ),
+      });
+    }
+
+    final rawMeetings = decoded['meetings'];
+    if (rawMeetings != null && rawMeetings is! List) {
+      throw const FormatException('Invalid meetings list in PeerSync payload.');
+    }
+    final safeMeetings = <Map<String, dynamic>>[];
+    for (final item in (rawMeetings as List? ?? const []).take(200)) {
+      if (item is! Map) continue;
+      final topic = _cleanStr(item['topic'], maxLen: 160);
+      if (topic.isEmpty) continue;
+      safeMeetings.add({
+        'topic': topic,
+        'when': _cleanStr(item['when'], maxLen: 160, fallback: 'TBD'),
+      });
+    }
+
+    final rawNotices = decoded['announcements'];
+    if (rawNotices != null && rawNotices is! List) {
+      throw const FormatException('Invalid announcements list in PeerSync payload.');
+    }
+    final safeNotices = <String>[];
+    for (final item in (rawNotices as List? ?? const []).take(200)) {
+      final s = _cleanStr(item, maxLen: 500);
+      if (s.isNotEmpty) safeNotices.add(s);
+    }
+
+    return {
+      'format': 'deadlinesnap-peersync-v1',
+      'groupName': name,
+      'inviteCode': safeInvite.isEmpty ? 'PEERSYNC' : safeInvite,
+      'expiresAt': ?expiresAtStr,
+      'tasks': safeTasks,
+      'contributions': safeContribs,
+      'meetings': safeMeetings,
+      'announcements': safeNotices,
+    };
   }
 }
 
@@ -66,6 +151,30 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
   void initState() {
     super.initState();
     _loadGroups();
+  }
+
+  String _groupSearchText(Map<String, dynamic> g) {
+    final tasks = (g['tasks'] as List? ?? const [])
+        .whereType<Map>()
+        .map((t) => '${t['title'] ?? ''}')
+        .join(' ');
+    final meetings = (g['meetings'] as List? ?? const [])
+        .whereType<Map>()
+        .map((m) => '${m['topic'] ?? ''}')
+        .join(' ');
+    final notices = (g['announcements'] as List? ?? const [])
+        .map((n) => '$n')
+        .join(' ');
+    return '${g['name'] ?? ''} ${g['inviteCode'] ?? ''} $tasks $meetings $notices';
+  }
+
+  Future<void> _saveGroup(Map<String, dynamic> group) async {
+    await ref.read(appDatabaseProvider).putRecord(
+          StorageStores.groups,
+          group['id'] as String,
+          group,
+          searchText: _groupSearchText(group),
+        );
   }
 
   Future<void> _loadGroups() async {
@@ -129,14 +238,7 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     if (ok == true) {
       final copy = Map<String, dynamic>.from(group);
       copy['name'] = ctrl.text.trim();
-      await ref
-          .read(appDatabaseProvider)
-          .putRecord(
-            StorageStores.groups,
-            copy['id'] as String,
-            copy,
-            searchText: copy['name'] as String,
-          );
+      await _saveGroup(copy);
       await _loadGroups();
     }
   }
@@ -160,9 +262,7 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     if (taskIndex < 0 || taskIndex >= list.length) return;
     list.removeAt(taskIndex);
     copy['tasks'] = list;
-    await ref
-        .read(appDatabaseProvider)
-        .putRecord(StorageStores.groups, copy['id'] as String, copy);
+    await _saveGroup(copy);
     await _loadGroups();
   }
 
@@ -185,9 +285,7 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     if (contribIndex < 0 || contribIndex >= list.length) return;
     list.removeAt(contribIndex);
     copy['contributions'] = list;
-    await ref
-        .read(appDatabaseProvider)
-        .putRecord(StorageStores.groups, copy['id'] as String, copy);
+    await _saveGroup(copy);
     await _loadGroups();
   }
 
@@ -250,27 +348,75 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
         'when': timeCtrl.text.trim(),
       });
       copy['meetings'] = list;
-      await ref
-          .read(appDatabaseProvider)
-          .putRecord(StorageStores.groups, copy['id'] as String, copy);
+      await _saveGroup(copy);
       await _loadGroups();
     }
   }
 
   Future<void> _deleteMeeting(Map<String, dynamic> group, int idx) async {
-    final copy = Map<String, dynamic>.from(group);
     final list = List<Map<String, dynamic>>.from(
-      (copy['meetings'] as List? ?? const []).map(
+      (group['meetings'] as List? ?? const []).map(
         (e) => Map<String, dynamic>.from(e as Map),
       ),
     );
     if (idx < 0 || idx >= list.length) return;
+    final ok = await showConfirmDeleteDialog(
+      context,
+      title: 'Delete Group Meeting?',
+      message: 'Remove "${list[idx]['topic']}"?',
+    );
+    if (!ok) return;
+    final copy = Map<String, dynamic>.from(group);
     list.removeAt(idx);
     copy['meetings'] = list;
-    await ref
-        .read(appDatabaseProvider)
-        .putRecord(StorageStores.groups, copy['id'] as String, copy);
+    await _saveGroup(copy);
     await _loadGroups();
+  }
+
+  Future<void> _addMeetingToCalendar(
+    Map<String, dynamic> group,
+    Map<String, dynamic> meeting,
+  ) async {
+    final topic = (meeting['topic'] ?? 'Group Meeting').toString();
+    final when = (meeting['when'] ?? '').toString();
+    final parsed = LanguageIntelligence.parseAnnouncement('$topic $when');
+    final initialDate = parsed.detectedDates.isNotEmpty
+        ? parsed.detectedDates.first.toLocal()
+        : DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2035),
+      helpText: 'Confirm Meeting Date',
+    );
+    if (picked == null || !mounted) return;
+    final startMin = parsed.detectedTimeMinutes ?? 16 * 60;
+    final dateOnly = DateTime(picked.year, picked.month, picked.day);
+    await ref
+        .read(schedulesProvider.notifier)
+        .upsert(
+          ScheduleEntryModel(
+            id: _uuid.v4(),
+            title: '${group['name']}: $topic',
+            dayOfWeek: dateOnly.weekday,
+            startMinutes: startMin,
+            endMinutes: (startMin + 60).clamp(startMin + 15, 23 * 60 + 59),
+            room: when,
+            kind: 'group_meeting',
+            specificDate: dateOnly,
+            updatedAt: DateTime.now().toUtc(),
+          ),
+        );
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Added "$topic" (${AppStrings.formatDate(dateOnly)}) to SmartCalendar.',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _addGroupAnnouncement(Map<String, dynamic> group) async {
@@ -320,25 +466,42 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
       );
       list.add(msgCtrl.text.trim());
       copy['announcements'] = list;
-      await ref
-          .read(appDatabaseProvider)
-          .putRecord(StorageStores.groups, copy['id'] as String, copy);
+      await _saveGroup(copy);
       await _loadGroups();
     }
   }
 
   Future<void> _deleteGroupAnnouncement(Map<String, dynamic> group, int idx) async {
-    final copy = Map<String, dynamic>.from(group);
     final list = List<String>.from(
-      (copy['announcements'] as List? ?? const []).map((e) => '$e'),
+      (group['announcements'] as List? ?? const []).map((e) => '$e'),
     );
     if (idx < 0 || idx >= list.length) return;
+    final ok = await showConfirmDeleteDialog(
+      context,
+      title: 'Delete Group Announcement?',
+      message: 'Remove "${list[idx]}"?',
+    );
+    if (!ok) return;
+    final copy = Map<String, dynamic>.from(group);
     list.removeAt(idx);
     copy['announcements'] = list;
-    await ref
-        .read(appDatabaseProvider)
-        .putRecord(StorageStores.groups, copy['id'] as String, copy);
+    await _saveGroup(copy);
     await _loadGroups();
+  }
+
+  Future<void> _renewInvite(Map<String, dynamic> group) async {
+    final copy = Map<String, dynamic>.from(group);
+    copy['inviteExpiresAt'] = DateTime.now()
+        .toUtc()
+        .add(const Duration(days: 7))
+        .toIso8601String();
+    await _saveGroup(copy);
+    await _loadGroups();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Invite extended for 7 days.')),
+      );
+    }
   }
 
   Future<void> _createGroup() async {
@@ -389,7 +552,7 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     );
     if (ok == true) {
       final id = _uuid.v4();
-      await ref.read(appDatabaseProvider).putRecord(StorageStores.groups, id, {
+      final group = {
         'id': id,
         'name': nameCtrl.text.trim(),
         'role': 'owner',
@@ -402,7 +565,8 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
         'contributions': <Map<String, dynamic>>[],
         'meetings': <Map<String, dynamic>>[],
         'announcements': <String>[],
-      }, searchText: nameCtrl.text.trim());
+      };
+      await _saveGroup(group);
       await _loadGroups();
     }
   }
@@ -443,27 +607,106 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
         final payload = GroupBundleValidation.validatePeerSyncPayload(
           ctrl.text,
         );
+        final inviteCode = (payload['inviteCode'] as String?) ?? 'PEERSYNC';
+        final existing = inviteCode != 'PEERSYNC'
+            ? _groups
+                  .where((g) => g['inviteCode'] == inviteCode)
+                  .firstOrNull
+            : null;
+        if (existing != null) {
+          final merged = Map<String, dynamic>.from(existing);
+          merged['name'] = payload['groupName'];
+          if (payload['expiresAt'] != null) {
+            merged['inviteExpiresAt'] = payload['expiresAt'];
+          }
+
+          final curTasks = List<Map<String, dynamic>>.from(
+            (merged['tasks'] as List? ?? const []).map(
+              (e) => Map<String, dynamic>.from(e as Map),
+            ),
+          );
+          final seenTaskKeys = {
+            for (final t in curTasks)
+              '${(t['title'] ?? '').toString().trim().toLowerCase()}|${t['assignee'] ?? ''}',
+          };
+          for (final t in (payload['tasks'] as List? ?? const [])) {
+            final m = Map<String, dynamic>.from(t as Map);
+            final key =
+                '${(m['title'] ?? '').toString().trim().toLowerCase()}|${m['assignee'] ?? ''}';
+            if (seenTaskKeys.add(key)) curTasks.add(m);
+          }
+          merged['tasks'] = curTasks;
+
+          final curContribs = List<Map<String, dynamic>>.from(
+            (merged['contributions'] as List? ?? const []).map(
+              (e) => Map<String, dynamic>.from(e as Map),
+            ),
+          );
+          final seenContribKeys = {
+            for (final c in curContribs)
+              '${c['member']}|${c['centavos']}|${c['recordedAt']}',
+          };
+          for (final c in (payload['contributions'] as List? ?? const [])) {
+            final m = Map<String, dynamic>.from(c as Map);
+            final key = '${m['member']}|${m['centavos']}|${m['recordedAt']}';
+            if (seenContribKeys.add(key)) curContribs.add(m);
+          }
+          merged['contributions'] = curContribs;
+
+          final curMeetings = List<Map<String, dynamic>>.from(
+            (merged['meetings'] as List? ?? const []).map(
+              (e) => Map<String, dynamic>.from(e as Map),
+            ),
+          );
+          final seenMeetingKeys = {
+            for (final m in curMeetings) '${m['topic']}|${m['when']}',
+          };
+          for (final m in (payload['meetings'] as List? ?? const [])) {
+            final map = Map<String, dynamic>.from(m as Map);
+            final key = '${map['topic']}|${map['when']}';
+            if (seenMeetingKeys.add(key)) curMeetings.add(map);
+          }
+          merged['meetings'] = curMeetings;
+
+          final curNotices = List<String>.from(
+            (merged['announcements'] as List? ?? const []).map((e) => '$e'),
+          );
+          for (final n in (payload['announcements'] as List? ?? const [])) {
+            final s = '$n';
+            if (!curNotices.contains(s)) curNotices.add(s);
+          }
+          merged['announcements'] = curNotices;
+
+          await _saveGroup(merged);
+          await _loadGroups();
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Merged PeerSync updates into "${merged['name']}"!'),
+              ),
+            );
+          }
+          return;
+        }
+
         final id = _uuid.v4();
-        await ref.read(appDatabaseProvider).putRecord(
-          StorageStores.groups,
-          id,
-          {
-            'id': id,
-            'name': payload['groupName'],
-            'role': 'member',
-            'inviteCode': payload['inviteCode'] ?? 'PEERSYNC',
-            'inviteExpiresAt':
-                payload['expiresAt'] ??
-                DateTime.now()
-                    .toUtc()
-                    .add(const Duration(days: 7))
-                    .toIso8601String(),
-            'tasks': payload['tasks'] ?? <dynamic>[],
-            'contributions': payload['contributions'] ?? <dynamic>[],
-            'meetings': payload['meetings'] ?? <dynamic>[],
-            'announcements': payload['announcements'] ?? <dynamic>[],
-          },
-        );
+        final newGroup = {
+          'id': id,
+          'name': payload['groupName'],
+          'role': 'member',
+          'inviteCode': inviteCode,
+          'inviteExpiresAt':
+              payload['expiresAt'] ??
+              DateTime.now()
+                  .toUtc()
+                  .add(const Duration(days: 7))
+                  .toIso8601String(),
+          'tasks': payload['tasks'] ?? <dynamic>[],
+          'contributions': payload['contributions'] ?? <dynamic>[],
+          'meetings': payload['meetings'] ?? <dynamic>[],
+          'announcements': payload['announcements'] ?? <dynamic>[],
+        };
+        await _saveGroup(newGroup);
         await _loadGroups();
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -541,9 +784,7 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
         'done': false,
       });
       copy['tasks'] = list;
-      await ref
-          .read(appDatabaseProvider)
-          .putRecord(StorageStores.groups, copy['id'] as String, copy);
+      await _saveGroup(copy);
       await _loadGroups();
     }
   }
@@ -619,9 +860,7 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
           'recordedAt': DateTime.now().toIso8601String(),
         });
         copy['contributions'] = list;
-        await ref
-            .read(appDatabaseProvider)
-            .putRecord(StorageStores.groups, copy['id'] as String, copy);
+        await _saveGroup(copy);
         await _loadGroups();
       }
     }
@@ -634,39 +873,36 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     final meetings = (group['meetings'] as List? ?? const []);
     final notices = (group['announcements'] as List? ?? const []);
     doc.addPage(
-      pw.Page(
-        build: (_) => pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
+      pw.MultiPage(
+        build: (_) => [
+          pw.Text(
+            'DeadlineSnap Group Report: ${group['name']}',
+            style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold),
+          ),
+          pw.SizedBox(height: 10),
+          pw.Text('Tasks (${tasks.length}):'),
+          for (final t in tasks)
             pw.Text(
-              'DeadlineSnap Group Report: ${group['name']}',
-              style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold),
+              '- ${(t as Map)['title']} [${t['assignee']}] (${t['done'] == true ? 'Done' : 'Open'})',
             ),
+          pw.SizedBox(height: 10),
+          pw.Text('GroupFund Recorded Contributions (${contribs.length}):'),
+          for (final c in contribs)
+            pw.Text(
+              '- ${(c as Map)['member']}: PHP ${((c['centavos'] as num) / 100).toStringAsFixed(2)}',
+            ),
+          if (meetings.isNotEmpty) ...[
             pw.SizedBox(height: 10),
-            pw.Text('Tasks (${tasks.length}):'),
-            for (final t in tasks)
-              pw.Text(
-                '- ${(t as Map)['title']} [${t['assignee']}] (${t['done'] == true ? 'Done' : 'Open'})',
-              ),
-            pw.SizedBox(height: 10),
-            pw.Text('GroupFund Recorded Contributions (${contribs.length}):'),
-            for (final c in contribs)
-              pw.Text(
-                '- ${(c as Map)['member']}: PHP ${((c['centavos'] as num) / 100).toStringAsFixed(2)}',
-              ),
-            if (meetings.isNotEmpty) ...[
-              pw.SizedBox(height: 10),
-              pw.Text('Meetings (${meetings.length}):'),
-              for (final m in meetings)
-                pw.Text('- ${(m as Map)['topic']} (${m['when']})'),
-            ],
-            if (notices.isNotEmpty) ...[
-              pw.SizedBox(height: 10),
-              pw.Text('Announcements (${notices.length}):'),
-              for (final n in notices) pw.Text('- $n'),
-            ],
+            pw.Text('Meetings (${meetings.length}):'),
+            for (final m in meetings)
+              pw.Text('- ${(m as Map)['topic']} (${m['when']})'),
           ],
-        ),
+          if (notices.isNotEmpty) ...[
+            pw.SizedBox(height: 10),
+            pw.Text('Announcements (${notices.length}):'),
+            for (final n in notices) pw.Text('- $n'),
+          ],
+        ],
       ),
     );
     final bytes = await doc.save();
@@ -675,6 +911,7 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(dataEpochProvider, (_, _) => _loadGroups());
     final totalTasksAll = _groups.fold<int>(
       0,
       (s, g) => s + ((g['tasks'] as List? ?? const []).length),
@@ -863,13 +1100,7 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
                                           .toList();
                                       nextTasks[ti]['done'] = val ?? false;
                                       copy['tasks'] = nextTasks;
-                                      await ref
-                                          .read(appDatabaseProvider)
-                                          .putRecord(
-                                            StorageStores.groups,
-                                            copy['id'] as String,
-                                            copy,
-                                          );
+                                      await _saveGroup(copy);
                                       await _loadGroups();
                                     },
                                   ),
@@ -917,23 +1148,50 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
                               style: Theme.of(context).textTheme.labelMedium,
                             ),
                             const SizedBox(height: 6),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: [
-                                for (int mi = 0; mi < meetings.length; mi++)
-                                  InputChip(
-                                    avatar: const Icon(
+                            for (int mi = 0; mi < meetings.length; mi++)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 4),
+                                child: Row(
+                                  children: [
+                                    const Icon(
                                       Icons.video_call_rounded,
                                       size: 16,
+                                      color: AppColors.violetSoft,
                                     ),
-                                    label: Text(
-                                      '${(meetings[mi] as Map)['topic']} (${meetings[mi]['when']})',
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        '${(meetings[mi] as Map)['topic']} (${meetings[mi]['when']})',
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.bodySmall,
+                                      ),
                                     ),
-                                    onDeleted: () => _deleteMeeting(g, mi),
-                                  ),
-                              ],
-                            ),
+                                    IconButton(
+                                      tooltip: 'Add to SmartCalendar',
+                                      icon: const Icon(
+                                        Icons.calendar_month_rounded,
+                                        size: 18,
+                                        color: AppColors.cyan,
+                                      ),
+                                      onPressed: () => _addMeetingToCalendar(
+                                        g,
+                                        Map<String, dynamic>.from(
+                                          meetings[mi] as Map,
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Remove meeting',
+                                      icon: const Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 18,
+                                      ),
+                                      onPressed: () => _deleteMeeting(g, mi),
+                                    ),
+                                  ],
+                                ),
+                              ),
                           ],
                           if (notices.isNotEmpty) ...[
                             const Divider(height: 16),
@@ -986,65 +1244,144 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
                               ),
                               OutlinedButton.icon(
                                 onPressed: () {
+                                  var activePeerJson = peerJson;
+                                  var expiresAtStr =
+                                      (g['inviteExpiresAt'] as String?) ?? '';
                                   showDialog<void>(
                                     context: context,
-                                    builder: (ctx) => AlertDialog(
-                                      titlePadding: const EdgeInsets.fromLTRB(
-                                        20,
-                                        20,
-                                        20,
-                                        0,
-                                      ),
-                                      title: FuturisticDialogHeader(
-                                        icon: Icons.qr_code_2_rounded,
-                                        title: 'SmartInvite / PeerSync QR',
-                                        subtitle:
-                                            'Code: ${g['inviteCode']}',
-                                        accent: AppColors.cyan,
-                                      ),
-                                      content: SizedBox(
-                                        width: 220,
-                                        height: 220,
-                                        child: Center(
-                                          child: QrImageView(
-                                            data: peerJson,
-                                            size: 200,
-                                            backgroundColor: Colors.white,
+                                    builder: (ctx) => StatefulBuilder(
+                                      builder: (ctx, setDlg) {
+                                        final expDt = DateTime.tryParse(
+                                          expiresAtStr,
+                                        );
+                                        final tooBig =
+                                            activePeerJson.length > 2000;
+                                        return AlertDialog(
+                                          titlePadding:
+                                              const EdgeInsets.fromLTRB(
+                                                20,
+                                                20,
+                                                20,
+                                                0,
+                                              ),
+                                          title: FuturisticDialogHeader(
+                                            icon: Icons.qr_code_2_rounded,
+                                            title: 'SmartInvite / PeerSync QR',
+                                            subtitle:
+                                                'Code: ${g['inviteCode']}${expDt != null ? ' · Exp: ${AppStrings.formatDate(expDt)}' : ''}',
+                                            accent: AppColors.cyan,
                                           ),
-                                        ),
-                                      ),
-                                      actions: [
-                                        TextButton.icon(
-                                          icon: const Icon(Icons.copy_rounded),
-                                          onPressed: () {
-                                            Clipboard.setData(
-                                              ClipboardData(
-                                                text: '${g['inviteCode']}',
-                                              ),
-                                            );
-                                            ScaffoldMessenger.of(
-                                              context,
-                                            ).showSnackBar(
-                                              const SnackBar(
-                                                content: Text(
-                                                  'Invite code copied.',
+                                          content: tooBig
+                                              ? Column(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    const Icon(
+                                                      Icons
+                                                          .qr_code_2_rounded,
+                                                      size: 48,
+                                                      color: AppColors.amber,
+                                                    ),
+                                                    const SizedBox(height: 8),
+                                                    Text(
+                                                      'Bundle (${activePeerJson.length} chars) exceeds compact QR limit (2,000 chars). Share or copy JSON below.',
+                                                      textAlign:
+                                                          TextAlign.center,
+                                                      style: Theme.of(
+                                                        context,
+                                                      ).textTheme.bodySmall,
+                                                    ),
+                                                  ],
+                                                )
+                                              : SizedBox(
+                                                  width: 220,
+                                                  height: 220,
+                                                  child: Center(
+                                                    child: QrImageView(
+                                                      data: activePeerJson,
+                                                      size: 200,
+                                                      backgroundColor:
+                                                          Colors.white,
+                                                    ),
+                                                  ),
                                                 ),
+                                          actions: [
+                                            TextButton.icon(
+                                              icon: const Icon(
+                                                Icons.autorenew_rounded,
                                               ),
-                                            );
-                                          },
-                                          label: const Text('Copy Code'),
-                                        ),
-                                        TextButton(
-                                          onPressed: () =>
-                                              Share.share(peerJson),
-                                          child: const Text('Share JSON'),
-                                        ),
-                                        FilledButton(
-                                          onPressed: () =>
-                                              Navigator.of(ctx).pop(),
-                                          child: const Text('Close'),
-                                        ),
-                                      ],
+                                              onPressed: () async {
+                                                await _renewInvite(g);
+                                                final nextExp = DateTime.now()
+                                                    .toUtc()
+                                                    .add(
+                                                      const Duration(days: 7),
+                                                    )
+                                                    .toIso8601String();
+                                                setDlg(() {
+                                                  expiresAtStr = nextExp;
+                                                  activePeerJson = jsonEncode({
+                                                    'format':
+                                                        'deadlinesnap-peersync-v1',
+                                                    'groupName': g['name'],
+                                                    'inviteCode':
+                                                        g['inviteCode'],
+                                                    'expiresAt': nextExp,
+                                                    'tasks': tasks,
+                                                    'contributions': contribs,
+                                                    'meetings': meetings,
+                                                    'announcements': notices,
+                                                  });
+                                                });
+                                              },
+                                              label: const Text(
+                                                'Renew 7-Day Invite',
+                                              ),
+                                            ),
+                                            TextButton.icon(
+                                              icon: const Icon(
+                                                Icons.copy_rounded,
+                                              ),
+                                              onPressed: () {
+                                                Clipboard.setData(
+                                                  ClipboardData(
+                                                    text: tooBig
+                                                        ? activePeerJson
+                                                        : '${g['inviteCode']}',
+                                                  ),
+                                                );
+                                                ScaffoldMessenger.of(
+                                                  context,
+                                                ).showSnackBar(
+                                                  SnackBar(
+                                                    content: Text(
+                                                      tooBig
+                                                          ? 'PeerSync JSON copied.'
+                                                          : 'Invite code copied.',
+                                                    ),
+                                                  ),
+                                                );
+                                              },
+                                              label: Text(
+                                                tooBig
+                                                    ? 'Copy JSON'
+                                                    : 'Copy Code',
+                                              ),
+                                            ),
+                                            TextButton(
+                                              onPressed: () => Share.share(
+                                                activePeerJson,
+                                              ),
+                                              child: const Text('Share JSON'),
+                                            ),
+                                            FilledButton(
+                                              onPressed: () =>
+                                                  Navigator.of(ctx).pop(),
+                                              child: const Text('Close'),
+                                            ),
+                                          ],
+                                        );
+                                      },
                                     ),
                                   );
                                 },

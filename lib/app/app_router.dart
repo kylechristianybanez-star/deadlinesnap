@@ -407,7 +407,17 @@ GoRouter createAppRouter({String initialLocation = AppRoutes.splash}) {
                 routes: [
                   GoRoute(
                     path: 'announcement',
-                    builder: (_, _) => const AnnouncementScannerScreen(),
+                    builder: (_, state) {
+                      final extra = state.extra;
+                      final initialText = extra is String
+                          ? extra
+                          : (extra is Map
+                                ? extra['sourceText'] as String?
+                                : null);
+                      return AnnouncementScannerScreen(
+                        initialText: initialText,
+                      );
+                    },
                   ),
                   GoRoute(
                     path: 'merge',

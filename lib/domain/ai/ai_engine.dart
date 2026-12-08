@@ -89,6 +89,7 @@ class AiRequest {
     this.questionTypes = const [],
     this.outputMode = 'reviewer_and_quiz',
     this.codeLanguage = 'auto',
+    this.batchOffset = 0,
     this.idempotencyKey,
   });
 
@@ -103,6 +104,7 @@ class AiRequest {
   final List<String> questionTypes;
   final String outputMode;
   final String codeLanguage;
+  final int batchOffset;
   final String? idempotencyKey;
 }
 
@@ -251,7 +253,7 @@ class AccountIsolatedAiCache {
     final digest = sha256
         .convert(
           utf8.encode(
-            '$accountId|$engineKey|${req.taskKind.name}|${req.outputMode}|${req.questionCount}|$typesSig|${req.codeLanguage}|${req.language}|${req.difficulty}|${req.sourceText}',
+            '$accountId|$engineKey|${req.taskKind.name}|${req.outputMode}|${req.questionCount}|$typesSig|${req.codeLanguage}|${req.batchOffset}|${req.language}|${req.difficulty}|${req.sourceText}',
           ),
         )
         .toString();
@@ -437,8 +439,10 @@ class LocalDeterministicAiEngine implements AiProvider {
 
       var attempts = 0;
       final maxAttempts = targetCount * 3;
+      final baseNumberOffset = request.batchOffset;
       while (questions.length < targetCount && attempts < maxAttempts) {
-        final idx = attempts;
+        final idx = attempts + baseNumberOffset;
+        final itemNum = baseNumberOffset + questions.length + 1;
         attempts++;
         final s = sourcePool[idx % sourcePool.length];
         final round = idx ~/ sourcePool.length;
@@ -451,7 +455,7 @@ class LocalDeterministicAiEngine implements AiProvider {
             ? words[round % words.length]
             : 'concept';
         final masked = s.contains(kw) ? s.replaceFirst(kw, '_____') : '$s (_____)';
-        final qType = activeTypes[(questions.length + round) % activeTypes.length];
+        final qType = activeTypes[(questions.length + round + request.batchOffset) % activeTypes.length];
 
         late final Map<String, dynamic> q;
         switch (qType) {
@@ -482,7 +486,7 @@ class LocalDeterministicAiEngine implements AiProvider {
             q = {
               'type': 'Multiple Choice',
               'prompt':
-                  'Item ${questions.length + 1}: Which term correctly completes: "$masked"?',
+                  'Item $itemNum: Which term correctly completes: "$masked"?',
               'options': rotated,
               'answer': kw,
               'explanation': 'Grounded in source statement ${(idx % sourcePool.length) + 1}.',
@@ -491,18 +495,27 @@ class LocalDeterministicAiEngine implements AiProvider {
           case 'fill_in_the_blank':
             q = {
               'type': 'Fill in the Blank',
-              'prompt': 'Fill in the missing term: "$masked"',
+              'prompt': 'Item $itemNum — Fill in the missing term: "$masked"',
               'answer': kw,
               'explanation': 'Direct term from your notes: "$kw".',
               'sourceRef': 'Line ${(idx % sourcePool.length) + 1}',
             };
           case 'true_false':
+            final makeFalse = (itemNum % 2 == 0) && vocab.any((v) => v.toLowerCase() != kw.toLowerCase());
+            final swappedTerm = makeFalse
+                ? vocab.firstWhere((v) => v.toLowerCase() != kw.toLowerCase())
+                : kw;
+            final stmt = makeFalse && s.contains(kw)
+                ? s.replaceFirst(kw, swappedTerm)
+                : (makeFalse ? 'It is false that $s' : s);
             q = {
               'type': 'True/False',
-              'prompt': 'Verify statement #${questions.length + 1}: "$s"',
+              'prompt': 'Verify statement #$itemNum: "$stmt"',
               'options': ['True', 'False'],
-              'answer': 'True',
-              'explanation': 'Confirmed directly by your source material.',
+              'answer': makeFalse ? 'False' : 'True',
+              'explanation': makeFalse
+                  ? 'False according to your notes ("$kw" was replaced with "$swappedTerm").'
+                  : 'Confirmed directly by your source material.',
               'sourceRef': 'Line ${(idx % sourcePool.length) + 1}',
             };
           case 'enumeration':
@@ -511,14 +524,14 @@ class LocalDeterministicAiEngine implements AiProvider {
             q = {
               'type': 'Enumeration',
               'prompt':
-                  'Enumerate ${enumList.length.clamp(1, 3)} key terms mentioned in: "$masked"',
+                  'Item $itemNum — Enumerate ${enumList.length.clamp(1, 3)} key terms mentioned in: "$masked"',
               'answer': enumAns,
               'explanation': 'Key source terms: $enumAns.',
               'sourceRef': 'Line ${(idx % sourcePool.length) + 1}',
             };
           case 'code_quiz':
             q = _buildOfflineCodeQuiz(
-              index: questions.length,
+              index: itemNum - 1,
               language: langLabel,
               keyword: kw,
               sentence: s,
@@ -529,7 +542,7 @@ class LocalDeterministicAiEngine implements AiProvider {
             q = {
               'type': 'Identification',
               'prompt':
-                  'Identify the exact term (#${questions.length + 1}): "$masked"',
+                  'Identify the exact term (#$itemNum): "$masked"',
               'answer': kw,
               'explanation': 'Extracted verbatim from your study material.',
               'sourceRef': 'Line ${(idx % sourcePool.length) + 1}',
@@ -540,7 +553,7 @@ class LocalDeterministicAiEngine implements AiProvider {
           questions.add(q);
         } else {
           // Ensure requested count is reachable even on short notes.
-          q['prompt'] = '${q['prompt']} [Q${questions.length + 1}]';
+          q['prompt'] = '${q['prompt']} [Q$itemNum]';
           if (seenPrompts.add(q['prompt'] as String)) {
             questions.add(q);
           }
@@ -740,6 +753,10 @@ class AiRouter {
             difficulty: request.difficulty,
             outputLength: request.outputLength,
             questionCount: request.questionCount,
+            questionTypes: request.questionTypes,
+            outputMode: request.outputMode,
+            codeLanguage: request.codeLanguage,
+            batchOffset: request.batchOffset,
             idempotencyKey: request.idempotencyKey,
           );
           final res = await provider.generate(

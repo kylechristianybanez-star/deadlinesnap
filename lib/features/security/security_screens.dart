@@ -15,6 +15,7 @@ import '../../core/config/app_config.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/glass_card.dart';
 import '../../data/repositories/app_repositories.dart';
+import '../home/home_dashboard_screen.dart';
 
 /// Salted PIN verification + optional Android device biometrics (#131).
 class AppLockService {
@@ -62,16 +63,18 @@ class AppLockService {
 }
 
 /// Enforces App Lock PIN / biometrics on startup & app resume when configured.
-class AppLockGate extends StatefulWidget {
+class AppLockGate extends ConsumerStatefulWidget {
   const AppLockGate({super.key, required this.child});
 
   final Widget child;
+  static bool suppressNextResumeLock = false;
 
   @override
-  State<AppLockGate> createState() => _AppLockGateState();
+  ConsumerState<AppLockGate> createState() => _AppLockGateState();
 }
 
-class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
+class _AppLockGateState extends ConsumerState<AppLockGate>
+    with WidgetsBindingObserver {
   final _pinCtrl = TextEditingController();
   bool _pinRequired = false;
   bool _unlocked = false;
@@ -111,6 +114,10 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && _pinRequired) {
+      if (AppLockGate.suppressNextResumeLock) {
+        AppLockGate.suppressNextResumeLock = false;
+        return;
+      }
       _unlocked = false;
       _pinCtrl.clear();
       _error = '';
@@ -134,6 +141,7 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
 
   Future<void> _unlockBiometric() async {
     if (kIsWeb) return;
+    AppLockGate.suppressNextResumeLock = true;
     try {
       final auth = LocalAuthentication();
       final ok = await auth.authenticate(
@@ -145,7 +153,12 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
           _error = '';
         });
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      Future.delayed(const Duration(milliseconds: 500), () {
+        AppLockGate.suppressNextResumeLock = false;
+      });
+    }
   }
 
   @override
@@ -157,6 +170,7 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(pinStateProvider, (_, _) => _checkLock());
     if (!_pinRequired || _unlocked) return widget.child;
     return Stack(
       children: [
@@ -269,77 +283,114 @@ class _SecurityScreenState extends ConsumerState<SecurityScreen> {
   }
 
   Future<void> _configurePin() async {
+    final hadPin = _pinEnabled;
+    final currentCtrl = TextEditingController();
     final pinCtrl = TextEditingController();
     final confirmCtrl = TextEditingController();
+    String? errorMsg;
+
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-        title: const FuturisticDialogHeader(
-          icon: Icons.lock_outline_rounded,
-          title: 'Set 4–6 Digit App Lock PIN',
-          subtitle: 'Protects your local student workspace',
-          accent: AppColors.cyan,
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: pinCtrl,
-              keyboardType: TextInputType.number,
-              obscureText: true,
-              maxLength: 6,
-              decoration: const InputDecoration(
-                labelText: 'New PIN (4–6 digits)',
-                prefixIcon: Icon(Icons.pin_rounded),
-              ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          title: FuturisticDialogHeader(
+            icon: Icons.lock_outline_rounded,
+            title: hadPin
+                ? 'Change App Lock PIN'
+                : 'Set 4–6 Digit App Lock PIN',
+            subtitle: 'Protects your local student workspace',
+            accent: AppColors.cyan,
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (hadPin) ...[
+                  TextField(
+                    controller: currentCtrl,
+                    keyboardType: TextInputType.number,
+                    obscureText: true,
+                    maxLength: 6,
+                    decoration: const InputDecoration(
+                      labelText: 'Current PIN',
+                      prefixIcon: Icon(Icons.lock_open_rounded),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                TextField(
+                  controller: pinCtrl,
+                  keyboardType: TextInputType.number,
+                  obscureText: true,
+                  maxLength: 6,
+                  decoration: const InputDecoration(
+                    labelText: 'New PIN (4–6 digits)',
+                    prefixIcon: Icon(Icons.pin_rounded),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: confirmCtrl,
+                  keyboardType: TextInputType.number,
+                  obscureText: true,
+                  maxLength: 6,
+                  decoration: const InputDecoration(
+                    labelText: 'Confirm PIN',
+                    prefixIcon: Icon(Icons.check_circle_outline_rounded),
+                  ),
+                ),
+                if (errorMsg != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    errorMsg!,
+                    style: const TextStyle(color: AppColors.coral, fontSize: 12),
+                  ),
+                ],
+              ],
             ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: confirmCtrl,
-              keyboardType: TextInputType.number,
-              obscureText: true,
-              maxLength: 6,
-              decoration: const InputDecoration(
-                labelText: 'Confirm PIN',
-                prefixIcon: Icon(Icons.check_circle_outline_rounded),
-              ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              icon: const Icon(Icons.check_rounded),
+              onPressed: () async {
+                if (hadPin) {
+                  final validOld = await AppLockService.checkPin(
+                    currentCtrl.text.trim(),
+                  );
+                  if (!validOld) {
+                    setDlg(() => errorMsg = 'Current PIN is incorrect.');
+                    return;
+                  }
+                }
+                final p = pinCtrl.text.trim();
+                final c = confirmCtrl.text.trim();
+                if (!RegExp(r'^\d{4,6}$').hasMatch(p)) {
+                  setDlg(
+                    () => errorMsg = 'PIN must be 4 to 6 numeric digits.',
+                  );
+                  return;
+                }
+                if (p != c) {
+                  setDlg(() => errorMsg = 'PIN confirmation does not match.');
+                  return;
+                }
+                if (ctx.mounted) Navigator.of(ctx).pop(true);
+              },
+              label: const Text('Save PIN'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton.icon(
-            icon: const Icon(Icons.check_rounded),
-            onPressed: () {
-              final p = pinCtrl.text.trim();
-              final c = confirmCtrl.text.trim();
-              if (!RegExp(r'^\d{4,6}$').hasMatch(p)) {
-                ScaffoldMessenger.of(ctx).showSnackBar(
-                  const SnackBar(
-                    content: Text('PIN must be 4 to 6 numeric digits.'),
-                  ),
-                );
-                return;
-              }
-              if (p != c) {
-                ScaffoldMessenger.of(ctx).showSnackBar(
-                  const SnackBar(content: Text('PIN confirmation does not match.')),
-                );
-                return;
-              }
-              Navigator.of(ctx).pop(true);
-            },
-            label: const Text('Save PIN'),
-          ),
-        ],
       ),
     );
     if (ok == true) {
       await AppLockService.savePin(pinCtrl.text.trim());
+      ref.read(pinStateProvider.notifier).state++;
       await _loadState();
       if (mounted) {
         setState(() => _lockStatus = 'Salted PIN saved and active.');
@@ -350,10 +401,12 @@ class _SecurityScreenState extends ConsumerState<SecurityScreen> {
   Future<void> _testBiometric() async {
     if (kIsWeb) {
       setState(
-        () => _lockStatus = 'Web browsers use PIN privacy lock; hardware biometrics require Android.',
+        () => _lockStatus =
+            'Web browsers use PIN privacy lock; hardware biometrics require Android.',
       );
       return;
     }
+    AppLockGate.suppressNextResumeLock = true;
     try {
       final auth = LocalAuthentication();
       final ok = await auth.authenticate(
@@ -368,6 +421,10 @@ class _SecurityScreenState extends ConsumerState<SecurityScreen> {
       }
     } catch (e) {
       if (mounted) setState(() => _lockStatus = 'Biometric unavailable: $e');
+    } finally {
+      Future.delayed(const Duration(milliseconds: 500), () {
+        AppLockGate.suppressNextResumeLock = false;
+      });
     }
   }
 
@@ -383,6 +440,7 @@ class _SecurityScreenState extends ConsumerState<SecurityScreen> {
     if (!confirm || !mounted) return;
     await ref.read(appDatabaseProvider).clearAllData();
     await AppLockService.clearPin();
+    HomeDashboardScreen.resetNoticeFlag();
     await Future.wait([
       ref.read(preferencesProvider.notifier).load(),
       ref.read(tasksProvider.notifier).load(),
@@ -396,7 +454,10 @@ class _SecurityScreenState extends ConsumerState<SecurityScreen> {
       ref.read(quickNotesProvider.notifier).load(),
       ref.read(flashcardsProvider.notifier).load(),
       ref.read(gradesProvider.notifier).load(),
+      ref.read(budgetProvider.notifier).load(),
     ]);
+    ref.read(dataEpochProvider.notifier).state++;
+    ref.read(pinStateProvider.notifier).state++;
     await _loadState();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -406,15 +467,65 @@ class _SecurityScreenState extends ConsumerState<SecurityScreen> {
   }
 
   Future<void> _disablePin() async {
-    final confirm = await showConfirmDeleteDialog(
-      context,
-      title: 'Disable App Lock PIN?',
-      message: 'Anyone using this device will be able to open DeadlineSnap without a PIN.',
-      confirmLabel: 'Disable PIN',
-      accent: AppColors.amber,
+    final pinCtrl = TextEditingController();
+    String? errorMsg;
+    final verified = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          title: const FuturisticDialogHeader(
+            icon: Icons.warning_amber_rounded,
+            title: 'Disable App Lock PIN?',
+            subtitle: 'Enter your current PIN to confirm removal',
+            accent: AppColors.amber,
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: pinCtrl,
+                keyboardType: TextInputType.number,
+                obscureText: true,
+                maxLength: 6,
+                decoration: const InputDecoration(
+                  labelText: 'Current PIN',
+                  prefixIcon: Icon(Icons.pin_rounded),
+                ),
+              ),
+              if (errorMsg != null)
+                Text(
+                  errorMsg!,
+                  style: const TextStyle(color: AppColors.coral, fontSize: 12),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final valid = await AppLockService.checkPin(
+                  pinCtrl.text.trim(),
+                );
+                if (!valid) {
+                  setDlg(() => errorMsg = 'Incorrect PIN.');
+                  return;
+                }
+                if (ctx.mounted) Navigator.of(ctx).pop(true);
+              },
+              child: const Text('Disable PIN'),
+            ),
+          ],
+        ),
+      ),
     );
-    if (!confirm) return;
+    if (verified != true) return;
     await AppLockService.clearPin();
+    ref.read(pinStateProvider.notifier).state++;
     await _loadState();
     if (mounted) {
       setState(() => _lockStatus = 'App Lock PIN disabled.');
@@ -612,7 +723,11 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
     }
   }
 
-  Future<void> _shareQrAsset(String title, String assetPath) async {
+  Future<void> _shareQrAsset(
+    String providerKey,
+    String title,
+    String assetPath,
+  ) async {
     try {
       final data = await rootBundle.load(assetPath);
       final bytes = data.buffer.asUint8List();
@@ -622,7 +737,7 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
         XFile.fromData(
           bytes,
           mimeType: mime,
-          name: 'deadlinesnap_${_provider.toLowerCase()}_qr.$ext',
+          name: 'deadlinesnap_${providerKey.toLowerCase()}_qr.$ext',
         ),
       ], text: title);
     } catch (e) {
@@ -634,7 +749,12 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
     }
   }
 
-  void _openFullScreenQr(String title, String assetPath) {
+  void _openFullScreenQr(
+    String providerKey,
+    String title,
+    String assetPath,
+    Color accent,
+  ) {
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -643,7 +763,7 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
           icon: Icons.qr_code_2_rounded,
           title: title,
           subtitle: 'Scan or share QR code image',
-          accent: _qrInfos[_provider]!.accent,
+          accent: accent,
         ),
         content: Container(
           padding: const EdgeInsets.all(14),
@@ -660,7 +780,7 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
         ),
         actions: [
           TextButton.icon(
-            onPressed: () => _shareQrAsset(title, assetPath),
+            onPressed: () => _shareQrAsset(providerKey, title, assetPath),
             icon: const Icon(Icons.share_rounded),
             label: const Text('Share QR'),
           ),
@@ -790,8 +910,10 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
                             InkWell(
                               borderRadius: BorderRadius.circular(18),
                               onTap: () => _openFullScreenQr(
+                                entry.key,
                                 entry.value.label,
                                 entry.value.asset,
+                                entry.value.accent,
                               ),
                               child: Container(
                                 width: 175,
@@ -835,8 +957,10 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
                             InkWell(
                               borderRadius: BorderRadius.circular(22),
                               onTap: () => _openFullScreenQr(
+                                _provider,
                                 _qrInfos[_provider]!.label,
                                 _qrInfos[_provider]!.asset,
+                                _qrInfos[_provider]!.accent,
                               ),
                               child: Container(
                                 padding: const EdgeInsets.all(14),
@@ -890,6 +1014,7 @@ class _SupportDeadlineSnapScreenState extends State<SupportDeadlineSnapScreen> {
                         ),
                         FilledButton.tonalIcon(
                           onPressed: () => _shareQrAsset(
+                            _provider,
                             _qrInfos[_provider]!.label,
                             _qrInfos[_provider]!.asset,
                           ),

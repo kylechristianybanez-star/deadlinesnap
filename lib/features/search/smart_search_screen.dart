@@ -97,6 +97,41 @@ class _SmartSearchScreenState extends ConsumerState<SmartSearchScreen> {
           icon: Icons.groups_rounded,
           accent: AppColors.cyan,
         );
+      case StorageStores.semesters:
+        return (
+          label: 'Semester',
+          route: '/academic/semesters',
+          icon: Icons.date_range_rounded,
+          accent: AppColors.violetSoft,
+        );
+      case StorageStores.grades:
+        return (
+          label: 'Grade',
+          route: '/academic/grades',
+          icon: Icons.grade_rounded,
+          accent: AppColors.emerald,
+        );
+      case StorageStores.taskHistory:
+        return (
+          label: 'History',
+          route: '/academic/history',
+          icon: Icons.history_rounded,
+          accent: AppColors.amber,
+        );
+      case StorageStores.recurringExpenses:
+        return (
+          label: 'Recurring Bill',
+          route: '/finance/recurring',
+          icon: Icons.repeat_rounded,
+          accent: AppColors.coral,
+        );
+      case StorageStores.calcHistory:
+        return (
+          label: 'Calculation',
+          route: '/calculator',
+          icon: Icons.calculate_rounded,
+          accent: AppColors.cyan,
+        );
       default:
         return (
           label: store.replaceAll('_', ' '),

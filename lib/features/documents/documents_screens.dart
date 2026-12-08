@@ -158,23 +158,39 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
 
   Future<void> _exportPdf({List<int>? pageSelection}) async {
     if (_pages.isEmpty) return;
-    final bytes = await _buildPdfBytes(pageSelection: pageSelection);
-    await Printing.layoutPdf(
-      name: '${sanitizeSmartFileName(_nameCtrl.text)}.pdf',
-      onLayout: (_) async => bytes,
-    );
+    try {
+      final bytes = await _buildPdfBytes(pageSelection: pageSelection);
+      await Printing.layoutPdf(
+        name: '${sanitizeSmartFileName(_nameCtrl.text)}.pdf',
+        onLayout: (_) async => bytes,
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not export PDF: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _sharePdf({List<int>? pageSelection}) async {
     if (_pages.isEmpty) return;
-    final bytes = await _buildPdfBytes(pageSelection: pageSelection);
-    await Share.shareXFiles([
-      XFile.fromData(
-        bytes,
-        mimeType: 'application/pdf',
-        name: '${sanitizeSmartFileName(_nameCtrl.text)}.pdf',
-      ),
-    ]);
+    try {
+      final bytes = await _buildPdfBytes(pageSelection: pageSelection);
+      await Share.shareXFiles([
+        XFile.fromData(
+          bytes,
+          mimeType: 'application/pdf',
+          name: '${sanitizeSmartFileName(_nameCtrl.text)}.pdf',
+        ),
+      ]);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not share PDF: $e')),
+        );
+      }
+    }
   }
 
   void _rotatePage(int index) {
@@ -185,7 +201,7 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
     setState(() {
       _pages[index] = (
         name: page.name,
-        bytes: Uint8List.fromList(img.encodePng(rotated)),
+        bytes: Uint8List.fromList(img.encodeJpg(rotated, quality: _quality)),
       );
       _recomputeSampleEstimate();
     });
@@ -385,6 +401,7 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
                                 onPressed: () => setState(() {
                                   final item = _pages.removeAt(i);
                                   _pages.insert(i - 1, item);
+                                  _recomputeSampleEstimate();
                                 }),
                               ),
                             if (i < _pages.length - 1)
@@ -394,6 +411,7 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
                                 onPressed: () => setState(() {
                                   final item = _pages.removeAt(i);
                                   _pages.insert(i + 1, item);
+                                  _recomputeSampleEstimate();
                                 }),
                               ),
                             IconButton(
@@ -404,8 +422,10 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
                             IconButton(
                               tooltip: 'Remove page',
                               icon: const Icon(Icons.delete_outline_rounded),
-                              onPressed: () =>
-                                  setState(() => _pages.removeAt(i)),
+                              onPressed: () => setState(() {
+                                _pages.removeAt(i);
+                                _recomputeSampleEstimate();
+                              }),
                             ),
                           ],
                         ),
@@ -454,6 +474,25 @@ class _DocumentsSuiteScreenState extends State<DocumentsSuiteScreen> {
                         },
                         label: const Text('Export Selected Range'),
                       ),
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.ios_share_rounded, size: 16),
+                        onPressed: () {
+                          final sel = parsePageRangeSpec(
+                            _splitCtrl.text,
+                            _pages.length,
+                          );
+                          if (sel == null) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Invalid page range.'),
+                              ),
+                            );
+                            return;
+                          }
+                          _sharePdf(pageSelection: sel);
+                        },
+                        label: const Text('Share Selected Range'),
+                      ),
                     ],
                   ),
                 ],
@@ -477,6 +516,7 @@ class SmartPrivacyScreen extends StatefulWidget {
 class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
   Uint8List? _bytes;
   Uint8List? _originalBytes;
+  bool _burned = false;
   double _boxLeftRatio = 0.1;
   double _boxTopRatio = 0.2;
   double _boxWidthRatio = 0.5;
@@ -491,6 +531,7 @@ class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
       setState(() {
         _originalBytes = res.files.single.bytes;
         _bytes = res.files.single.bytes;
+        _burned = false;
       });
     }
   }
@@ -570,6 +611,7 @@ class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
     // Encode clean PNG (strips EXIF camera/GPS/hidden metadata)
     setState(() {
       _bytes = Uint8List.fromList(img.encodePng(decoded));
+      _burned = true;
     });
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
@@ -604,8 +646,9 @@ class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
               child: Stack(
                 children: [
                   Image.memory(_bytes!, width: double.infinity, fit: BoxFit.fitWidth),
-                  Positioned.fill(
-                    child: LayoutBuilder(
+                  if (!_burned)
+                    Positioned.fill(
+                      child: LayoutBuilder(
                       builder: (context, constraints) {
                         final effW = _boxWidthRatio.clamp(
                           0.05,
@@ -635,8 +678,8 @@ class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
                           ],
                         );
                       },
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -654,28 +697,46 @@ class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
                   Slider(
                     value: _boxLeftRatio,
                     max: 0.85,
-                    onChanged: (v) => setState(() => _boxLeftRatio = v),
+                    onChanged: _burned
+                        ? null
+                        : (v) => setState(() => _boxLeftRatio = v),
                   ),
                   Text('Vertical Y (${(_boxTopRatio * 100).round()}%)'),
                   Slider(
                     value: _boxTopRatio,
                     max: 0.85,
-                    onChanged: (v) => setState(() => _boxTopRatio = v),
+                    onChanged: _burned
+                        ? null
+                        : (v) => setState(() => _boxTopRatio = v),
                   ),
                   Text('Width (${(_boxWidthRatio * 100).round()}%)'),
                   Slider(
                     value: _boxWidthRatio,
                     min: 0.08,
                     max: 0.9,
-                    onChanged: (v) => setState(() => _boxWidthRatio = v),
+                    onChanged: _burned
+                        ? null
+                        : (v) => setState(() => _boxWidthRatio = v),
                   ),
                   Text('Height (${(_boxHeightRatio * 100).round()}%)'),
                   Slider(
                     value: _boxHeightRatio,
                     min: 0.05,
                     max: 0.7,
-                    onChanged: (v) => setState(() => _boxHeightRatio = v),
+                    onChanged: _burned
+                        ? null
+                        : (v) => setState(() => _boxHeightRatio = v),
                   ),
+                  if (!_burned)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        'Burn redaction first before sharing or exporting PDF.',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: AppColors.amber,
+                        ),
+                      ),
+                    ),
                   const SizedBox(height: 6),
                   Wrap(
                     spacing: 8,
@@ -687,18 +748,21 @@ class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
                         label: const Text('Burn Redaction & Strip Metadata'),
                       ),
                       OutlinedButton.icon(
-                        onPressed: _shareRedactedPng,
+                        onPressed: _burned ? _shareRedactedPng : null,
                         icon: const Icon(Icons.share_rounded),
                         label: const Text('Share PNG'),
                       ),
                       OutlinedButton.icon(
-                        onPressed: _exportCleanPdf,
+                        onPressed: _burned ? _exportCleanPdf : null,
                         icon: const Icon(Icons.picture_as_pdf_rounded),
                         label: const Text('Export Clean PDF'),
                       ),
                       if (_originalBytes != null && _bytes != _originalBytes)
                         OutlinedButton.icon(
-                          onPressed: () => setState(() => _bytes = _originalBytes),
+                          onPressed: () => setState(() {
+                            _bytes = _originalBytes;
+                            _burned = false;
+                          }),
                           icon: const Icon(Icons.undo_rounded),
                           label: const Text('Reset Original'),
                         ),
@@ -706,6 +770,7 @@ class _SmartPrivacyScreenState extends State<SmartPrivacyScreen> {
                         onPressed: () => setState(() {
                           _bytes = null;
                           _originalBytes = null;
+                          _burned = false;
                         }),
                         icon: const Icon(Icons.clear_rounded),
                         label: const Text('Clear'),

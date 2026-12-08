@@ -27,6 +27,7 @@ Future<void> main() async {
     container.read(quickNotesProvider.notifier).load(),
     container.read(flashcardsProvider.notifier).load(),
     container.read(gradesProvider.notifier).load(),
+    container.read(budgetProvider.notifier).load(),
   ]);
 
   runApp(

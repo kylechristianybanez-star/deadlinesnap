@@ -17,9 +17,7 @@ class PreferencesNotifier extends StateNotifier<AppPreferences> {
 
   Future<void> load() async {
     final map = await _db.getRecord(StorageStores.preferences, _prefId);
-    if (map != null) {
-      state = AppPreferences.fromJson(map);
-    }
+    state = map != null ? AppPreferences.fromJson(map) : const AppPreferences();
   }
 
   Future<void> update(AppPreferences next) async {
@@ -242,6 +240,77 @@ final gradesProvider =
         getSearchText: (g) => g.name,
       );
     });
+
+class BudgetConfig {
+  const BudgetConfig({
+    required this.allowanceCentavos,
+    required this.periodDays,
+    required this.alertThresholdPct,
+    required this.periodStart,
+  });
+
+  final int allowanceCentavos;
+  final int periodDays;
+  final int alertThresholdPct;
+  final DateTime periodStart;
+
+  factory BudgetConfig.fromJson(Map<String, dynamic> json) {
+    final now = DateTime.now();
+    final parsed = json['periodStartIso'] != null
+        ? DateTime.tryParse(json['periodStartIso'] as String)
+        : null;
+    final startLocal = parsed?.toLocal() ?? now;
+    return BudgetConfig(
+      allowanceCentavos: (json['allowanceCentavos'] as num?)?.toInt() ?? 200000,
+      periodDays: ((json['periodDays'] as num?)?.toInt() ?? 7).clamp(1, 90),
+      alertThresholdPct: ((json['alertThresholdPct'] as num?)?.toInt() ?? 80)
+          .clamp(10, 100),
+      periodStart: DateTime(startLocal.year, startLocal.month, startLocal.day),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': 'allowance_main',
+    'allowanceCentavos': allowanceCentavos,
+    'periodDays': periodDays,
+    'alertThresholdPct': alertThresholdPct,
+    'periodStartIso': periodStart.toIso8601String(),
+  };
+}
+
+class BudgetNotifier extends StateNotifier<BudgetConfig?> {
+  BudgetNotifier(this._db) : super(null);
+
+  final AppDatabase _db;
+  static const String _budgetId = 'allowance_main';
+
+  Future<void> load() async {
+    final rec = await _db.getRecord(StorageStores.budgets, _budgetId);
+    state = rec != null ? BudgetConfig.fromJson(rec) : null;
+  }
+
+  Future<void> save(BudgetConfig config) async {
+    state = config;
+    await _db.putRecord(StorageStores.budgets, _budgetId, config.toJson());
+  }
+
+  Future<void> clear() async {
+    state = null;
+    await _db.deleteRecord(StorageStores.budgets, _budgetId);
+  }
+}
+
+final budgetProvider = StateNotifierProvider<BudgetNotifier, BudgetConfig?>((
+  ref,
+) {
+  return BudgetNotifier(ref.watch(appDatabaseProvider));
+});
+
+/// Incremented on backup restore or full data wipe so stateful screens reload local DB stores.
+final dataEpochProvider = StateProvider<int>((ref) => 0);
+
+/// Incremented when app PIN state changes (set, changed, disabled, wiped).
+final pinStateProvider = StateProvider<int>((ref) => 0);
 
 const _uuid = Uuid();
 

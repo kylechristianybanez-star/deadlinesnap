@@ -51,7 +51,10 @@ class SafeCalculatorEngine {
 
   /// Splits top-level additive terms like "120 + 45.50 + 30" into exact Money
   /// drafts for Split & Save (#76). Returns null if non-additive or invalid.
-  static List<Money>? splitAdditiveCentavos(String expression) {
+  static List<Money>? splitAdditiveCentavos(
+    String expression, {
+    bool degrees = true,
+  }) {
     final trimmed = expression.trim();
     if (trimmed.isEmpty) return null;
     int depth = 0;
@@ -71,7 +74,7 @@ class SafeCalculatorEngine {
 
     final result = <Money>[];
     for (final p in parts) {
-      final eval = evaluate(p);
+      final eval = evaluate(p, degrees: degrees);
       if (!eval.isOk || eval.value! <= 0) return null;
       final cents = (eval.value! * 100).round();
       if (cents <= 0 || cents > Money.maxCentavos) return null;

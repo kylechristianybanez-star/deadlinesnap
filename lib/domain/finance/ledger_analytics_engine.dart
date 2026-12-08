@@ -84,19 +84,21 @@ class LedgerAnalyticsEngine {
     );
   }
 
-  /// Warns on likely duplicate transactions (same type, centavos, category, and calendar day) (#54).
+  /// Warns on likely duplicate transactions (same type, centavos, category, and local calendar day) (#54).
   static List<LedgerTransactionModel> findLikelyDuplicates({
     required LedgerTransactionModel candidate,
     required List<LedgerTransactionModel> existing,
   }) {
+    final candLocal = candidate.occurredAt.toLocal();
     return existing.where((e) {
       if (e.id == candidate.id) return false;
+      final eLocal = e.occurredAt.toLocal();
       return e.type == candidate.type &&
           e.amountCentavos == candidate.amountCentavos &&
           e.category.toLowerCase() == candidate.category.toLowerCase() &&
-          e.occurredAt.year == candidate.occurredAt.year &&
-          e.occurredAt.month == candidate.occurredAt.month &&
-          e.occurredAt.day == candidate.occurredAt.day;
+          eLocal.year == candLocal.year &&
+          eLocal.month == candLocal.month &&
+          eLocal.day == candLocal.day;
     }).toList();
   }
 
@@ -111,7 +113,10 @@ class LedgerAnalyticsEngine {
     final cutoff = ref.subtract(Duration(days: lookbackDays));
     int sum = 0;
     for (final t in txs) {
-      if (t.type == TransactionType.expense && !t.occurredAt.isBefore(cutoff)) {
+      final occ = t.occurredAt.toLocal();
+      if (t.type == TransactionType.expense &&
+          !occ.isBefore(cutoff) &&
+          !occ.isAfter(ref)) {
         sum += t.amountCentavos;
       }
     }

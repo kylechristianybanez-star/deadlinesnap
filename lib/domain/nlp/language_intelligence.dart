@@ -10,6 +10,8 @@ class ExtractedAnnouncementDraft {
     required this.requirements,
     required this.isCancellation,
     required this.confidenceLabel,
+    this.suggestedEventKind,
+    this.detectedTimeMinutes,
   });
 
   final String suggestedTitle;
@@ -19,6 +21,8 @@ class ExtractedAnnouncementDraft {
   final List<String> requirements;
   final bool isCancellation;
   final String confidenceLabel;
+  final String? suggestedEventKind; // exam, quiz, event
+  final int? detectedTimeMinutes;
 }
 
 class SmartUpdateDiff {
@@ -119,6 +123,41 @@ class LanguageIntelligence {
     return out.join('\n');
   }
 
+  static DateTime? _validLocalDateTime(
+    int year,
+    int month,
+    int day,
+    int hour,
+    int minute,
+  ) {
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    final dt = DateTime(year, month, day, hour, minute);
+    if (dt.year != year || dt.month != month || dt.day != day) return null;
+    return dt;
+  }
+
+  static int? _parseClockMinutes(String lower) {
+    final amPm = RegExp(
+      r'\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b',
+    ).firstMatch(lower);
+    if (amPm != null) {
+      final rawH = int.parse(amPm.group(1)!);
+      final m = int.tryParse(amPm.group(2) ?? '0') ?? 0;
+      if (rawH >= 1 && rawH <= 12 && m >= 0 && m < 60) {
+        final isPm = amPm.group(3) == 'pm';
+        final h24 = (rawH % 12) + (isPm ? 12 : 0);
+        return h24 * 60 + m;
+      }
+    }
+    final mil = RegExp(r'\b([01]?\d|2[0-3]):([0-5]\d)\b').firstMatch(lower);
+    if (mil != null) {
+      final h = int.parse(mil.group(1)!);
+      final m = int.parse(mil.group(2)!);
+      return h * 60 + m;
+    }
+    return null;
+  }
+
   /// #9 & #17 Extracts title, EN/FIL/Taglish dates, amounts, and checklist requirements.
   static ExtractedAnnouncementDraft parseAnnouncement(
     String rawText, {
@@ -137,29 +176,36 @@ class LanguageIntelligence {
               : lines.first)
         : 'Scanned Announcement';
 
+    final timeMinutes = _parseClockMinutes(lower);
+    final defHour = timeMinutes != null ? timeMinutes ~/ 60 : 17;
+    final defMin = timeMinutes != null ? timeMinutes % 60 : 0;
+
     final dates = <DateTime>[];
     bool ambiguous = false;
 
     // Relative EN / FIL tokens
     if (lower.contains('today') || lower.contains('ngayon')) {
-      dates.add(DateTime(ref.year, ref.month, ref.day, 17, 0));
+      dates.add(DateTime(ref.year, ref.month, ref.day, defHour, defMin));
     }
     if (lower.contains('tomorrow') || lower.contains('bukas')) {
       final d = ref.add(const Duration(days: 1));
-      dates.add(DateTime(d.year, d.month, d.day, 17, 0));
+      dates.add(DateTime(d.year, d.month, d.day, defHour, defMin));
     }
-    if (lower.contains('next week') || lower.contains('susunod na linggo')) {
+    final hasNextWeek =
+        lower.contains('next week') || lower.contains('susunod na linggo');
+    if (hasNextWeek) {
       final d = ref.add(const Duration(days: 7));
-      dates.add(DateTime(d.year, d.month, d.day, 17, 0));
+      dates.add(DateTime(d.year, d.month, d.day, defHour, defMin));
     }
 
-    // Weekday tokens (e.g. "sa Biyernes", "on Friday")
+    // Weekday tokens (avoid double-matching 'linggo' inside 'susunod na linggo')
+    final weekdayText = lower.replaceAll('susunod na linggo', '');
     for (final entry in _weekdayTokens.entries) {
-      if (RegExp('\\b${entry.key}\\b').hasMatch(lower)) {
+      if (RegExp('\\b${entry.key}\\b').hasMatch(weekdayText)) {
         int diff = (entry.value - ref.weekday) % 7;
         if (diff == 0) diff = 7;
         final d = ref.add(Duration(days: diff));
-        dates.add(DateTime(d.year, d.month, d.day, 17, 0));
+        dates.add(DateTime(d.year, d.month, d.day, defHour, defMin));
       }
     }
 
@@ -170,10 +216,16 @@ class LanguageIntelligence {
     for (final m in monthPattern.allMatches(lower)) {
       final month = _monthTokens[m.group(1)!]!;
       final day = int.parse(m.group(2)!);
-      final year = m.group(3) != null ? int.parse(m.group(3)!) : ref.year;
-      if (day >= 1 && day <= 31) {
-        dates.add(DateTime(year, month, day, 17, 0));
+      final hasExplicitYear = m.group(3) != null;
+      var year = hasExplicitYear ? int.parse(m.group(3)!) : ref.year;
+      var dt = _validLocalDateTime(year, month, day, defHour, defMin);
+      if (dt != null && !hasExplicitYear) {
+        final ageDays = ref.difference(dt).inDays;
+        if (ageDays > 30) {
+          dt = _validLocalDateTime(year + 1, month, day, defHour, defMin) ?? dt;
+        }
       }
+      if (dt != null) dates.add(dt);
     }
 
     // Numeric MM/DD or DD/MM (flag ambiguous if both <= 12)
@@ -186,24 +238,48 @@ class LanguageIntelligence {
         final rawY = int.parse(m.group(3)!);
         year = rawY < 100 ? 2000 + rawY : rawY;
       }
+      DateTime? dt;
       if (first >= 1 && first <= 12 && second >= 1 && second <= 31) {
-        if (first <= 12 && second <= 12 && first != second) {
+        if (second <= 12 && first != second) {
           ambiguous = true;
         }
-        dates.add(DateTime(year, first, second, 17, 0));
+        dt = _validLocalDateTime(year, first, second, defHour, defMin);
+      } else if (first > 12 && first <= 31 && second >= 1 && second <= 12) {
+        dt = _validLocalDateTime(year, second, first, defHour, defMin);
       }
+      if (dt != null) dates.add(dt);
     }
 
-    // PHP amounts: ₱150.00, PHP 250, P100
+    // PHP amounts: ₱150.00, PHP 250, P100 (require word boundary before php/p), or "Total 245.50"
     final amounts = <int>[];
     final amtPattern = RegExp(
-      r'(?:₱|php|p)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)',
+      r'(?:₱|\bphp\b|\bp)(?:\s*)([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]{1,2}))?\b',
       caseSensitive: false,
     );
     for (final m in amtPattern.allMatches(rawText)) {
-      final parsed = Money.tryParse(m.group(1)!);
+      final whole = m.group(1)!.replaceAll(',', '');
+      final dec = m.group(2);
+      final full = dec != null ? '$whole.$dec' : whole;
+      final parsed = Money.tryParse(full);
       if (parsed != null && parsed.centavos > 0) {
         amounts.add(parsed.centavos);
+      }
+    }
+    if (amounts.isEmpty) {
+      final receiptTotalPattern = RegExp(
+        r'\b(?:total|amount\s*due|grand\s*total|subtotal|paid)\b[^\d\n₱]{0,12}(?:₱|\bphp\b)?\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]{1,2}))?\b',
+        caseSensitive: false,
+      );
+      for (final m in receiptTotalPattern.allMatches(rawText)) {
+        final whole = m.group(1)!.replaceAll(',', '');
+        final dec = m.group(2);
+        // Ignore bare >=6-digit integers with no decimal (ref numbers/OTPs)
+        if (dec == null && whole.length >= 6) continue;
+        final full = dec != null ? '$whole.$dec' : whole;
+        final parsed = Money.tryParse(full);
+        if (parsed != null && parsed.centavos > 0) {
+          amounts.add(parsed.centavos);
+        }
       }
     }
 
@@ -230,6 +306,17 @@ class LanguageIntelligence {
         lower.contains('walang pasok') ||
         lower.contains('no class');
 
+    String? eventKind;
+    if (RegExp(r'\b(exam|midterm|finals|prelim|practical)\b').hasMatch(lower)) {
+      eventKind = 'exam';
+    } else if (RegExp(r'\b(quiz|quizes|quizzes)\b').hasMatch(lower)) {
+      eventKind = 'quiz';
+    } else if (RegExp(
+      r'\b(event|seminar|webinar|assembly|orientation|program)\b',
+    ).hasMatch(lower)) {
+      eventKind = 'event';
+    }
+
     final confidence = dates.isNotEmpty || amounts.isNotEmpty || reqs.isNotEmpty
         ? (ambiguous ? 'Medium (Ambiguous date)' : 'High (Local Rules)')
         : 'Low (Verify manually)';
@@ -242,10 +329,12 @@ class LanguageIntelligence {
       requirements: reqs,
       isCancellation: isCancellation,
       confidenceLabel: confidence,
+      suggestedEventKind: eventKind,
+      detectedTimeMinutes: timeMinutes,
     );
   }
 
-  /// #47 Parse Taglish/EN spoken finance draft like "Gumastos ng 120 sa lunch" or "Spent 50 jeepney".
+  /// #47 Parse Taglish/EN spoken finance draft like "Gumastos ng 120 sa lunch" or "Received 1,500 allowance".
   static ({String title, int? centavos, TransactionType type, String category})
   parseVoiceFinanceDraft(String spoken) {
     final lower = spoken.toLowerCase();
@@ -254,31 +343,76 @@ class LanguageIntelligence {
         lower.contains('allowance') ||
         lower.contains('income') ||
         lower.contains('natanggap') ||
-        lower.contains('sahod');
+        lower.contains('received') ||
+        lower.contains('earned') ||
+        lower.contains('stipend') ||
+        lower.contains('scholarship') ||
+        lower.contains('refund') ||
+        lower.contains('gift') ||
+        lower.contains('sweldo') ||
+        lower.contains('sahod') ||
+        lower.contains('bigay') ||
+        lower.contains('padala');
 
-    final numMatch = RegExp(r'(\d+(?:[.,]\d{1,2})?)').firstMatch(spoken);
-    final centavos = numMatch != null
-        ? Money.tryParse(numMatch.group(1)!.replaceAll(',', ''))?.centavos
-        : null;
+    // Prefer amounts anchored by currency/preposition keywords; support valid 1,500.50 commas.
+    int? centavos;
+    final preferredAmt = RegExp(
+      r'(?:₱|\bphp|\bng|\bfor|\bworth|\bcost|\bsa)\s*(?:₱|\bphp)?\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]{1,2}))?\b',
+      caseSensitive: false,
+    ).firstMatch(spoken);
+    final trailingPeso = RegExp(
+      r'\b([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]{1,2}))?\s*(?:pesos?|php)\b',
+      caseSensitive: false,
+    ).firstMatch(spoken);
+    final anyAmt = RegExp(
+      r'\b([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]{1,2}))?\b',
+    ).allMatches(spoken).toList();
+
+    final picked =
+        preferredAmt ?? trailingPeso ?? (anyAmt.isNotEmpty ? anyAmt.last : null);
+    if (picked != null) {
+      final whole = picked.group(1)!.replaceAll(',', '');
+      final dec = picked.group(2);
+      final normalized = dec != null ? '$whole.$dec' : whole;
+      centavos = Money.tryParse(normalized)?.centavos;
+    }
 
     String category = isIncome ? 'Allowance' : 'Other';
-    if (lower.contains('jeep') ||
-        lower.contains('fare') ||
-        lower.contains('pamasahe') ||
-        lower.contains('tricycle')) {
-      category = 'Transport';
-    } else if (lower.contains('lunch') ||
-        lower.contains('dinner') ||
-        lower.contains('food') ||
-        lower.contains('kain') ||
-        lower.contains('merienda') ||
-        lower.contains('canteen')) {
-      category = 'Food';
-    } else if (lower.contains('print') ||
-        lower.contains('book') ||
-        lower.contains('school') ||
-        lower.contains('papel')) {
-      category = 'School';
+    if (!isIncome) {
+      if (lower.contains('jeep') ||
+          lower.contains('fare') ||
+          lower.contains('pamasahe') ||
+          lower.contains('tricycle') ||
+          lower.contains('grab') ||
+          lower.contains('mrt') ||
+          lower.contains('lrt')) {
+        category = 'Transport';
+      } else if (lower.contains('lunch') ||
+          lower.contains('dinner') ||
+          lower.contains('breakfast') ||
+          lower.contains('food') ||
+          lower.contains('kain') ||
+          lower.contains('merienda') ||
+          lower.contains('canteen') ||
+          lower.contains('coffee')) {
+        category = 'Food';
+      } else if (lower.contains('print') ||
+          lower.contains('book') ||
+          lower.contains('school') ||
+          lower.contains('papel') ||
+          lower.contains('tuition') ||
+          lower.contains('notebook')) {
+        category = 'School';
+      } else if (lower.contains('load') ||
+          lower.contains('wifi') ||
+          lower.contains('data') ||
+          lower.contains('bill')) {
+        category = 'Utilities';
+      }
+    } else {
+      if (lower.contains('stipend') || lower.contains('scholarship')) {
+        category = 'Stipend';
+      }
     }
 
     return (
@@ -288,6 +422,26 @@ class LanguageIntelligence {
       category: category,
     );
   }
+
+  static const Set<String> _stopWords = {
+    'the',
+    'and',
+    'for',
+    'with',
+    'this',
+    'that',
+    'from',
+    'into',
+    'onto',
+    'ang',
+    'mga',
+    'para',
+    'due',
+    'task',
+    'class',
+    'Submit',
+    'submit',
+  };
 
   /// #5 SmartUpdate — detects potential deadline changes/cancellations against tasks.
   static List<SmartUpdateDiff> detectTaskUpdates({
@@ -307,14 +461,19 @@ class LanguageIntelligence {
 
     final diffs = <SmartUpdateDiff>[];
     for (final t in existingTasks) {
-      if (t.status == TaskStatus.completed || t.status == TaskStatus.trashed) {
+      if (t.status == TaskStatus.completed ||
+          t.status == TaskStatus.archived ||
+          t.status == TaskStatus.trashed) {
         continue;
       }
       final keywords = t.title
           .toLowerCase()
           .split(RegExp(r'\s+'))
-          .where((w) => w.length >= 3);
-      final matched = keywords.any((kw) => lower.contains(kw));
+          .map((w) => w.replaceAll(RegExp(r'[^\w]'), ''))
+          .where((w) => w.length >= 3 && !_stopWords.contains(w));
+      final matched = keywords.any(
+        (kw) => RegExp('\\b${RegExp.escape(kw)}\\b').hasMatch(lower),
+      );
       if (!matched) continue;
 
       if (draft.isCancellation) {
@@ -340,6 +499,14 @@ class LanguageIntelligence {
     return diffs;
   }
 
+  static String _fmtMin(int mins) {
+    final h24 = (mins ~/ 60) % 24;
+    final m = mins % 60;
+    final suffix = h24 >= 12 ? 'PM' : 'AM';
+    final h12 = h24 == 0 ? 12 : (h24 > 12 ? h24 - 12 : h24);
+    return '$h12:${m.toString().padLeft(2, '0')} $suffix';
+  }
+
   /// #7 AskSnap — strictly grounded local assistant over stored records.
   /// Never fabricates facts not present in the supplied database lists.
   static String answerLocalQuery({
@@ -350,7 +517,80 @@ class LanguageIntelligence {
   }) {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) {
-      return 'Ask me about your stored deadlines, classes, or peso expenses.';
+      return 'Ask me about your stored deadlines, exams, classes, or peso expenses.';
+    }
+
+    final now = DateTime.now();
+    final todayStart = DateTime(now.year, now.month, now.day);
+
+    if (q.contains('exam') ||
+        q.contains('quiz') ||
+        q.contains('midterm') ||
+        q.contains('final') ||
+        q.contains('event') ||
+        q.contains('meeting') ||
+        q.contains('calendar')) {
+      final thisWeekOnly = q.contains('week') || q.contains('linggo');
+      final horizon = todayStart.add(const Duration(days: 7));
+      final matches =
+          schedules.where((s) {
+            final isEventKind =
+                s.kind == 'exam' ||
+                s.kind == 'quiz' ||
+                s.kind == 'event' ||
+                s.kind == 'group_meeting';
+            if (!isEventKind) return false;
+            if (s.specificDate != null) {
+              final d = s.specificDate!.toLocal();
+              final dOnly = DateTime(d.year, d.month, d.day);
+              if (dOnly.isBefore(todayStart)) return false;
+              if (thisWeekOnly && dOnly.isAfter(horizon)) return false;
+            }
+            return true;
+          }).toList()..sort((a, b) {
+            if (a.specificDate == null && b.specificDate == null) return 0;
+            if (a.specificDate == null) return 1;
+            if (b.specificDate == null) return -1;
+            return a.specificDate!.compareTo(b.specificDate!);
+          });
+
+      if (matches.isEmpty) {
+        return thisWeekOnly
+            ? 'No upcoming exams, quizzes, or events found in your calendar this week.'
+            : 'No upcoming exams, quizzes, or events found in your calendar.';
+      }
+      final list = matches
+          .take(5)
+          .map((s) {
+            final when = s.specificDate != null
+                ? AppStrings.formatDate(s.specificDate!)
+                : 'Weekly ${_dayShort(s.dayOfWeek)}';
+            return '• [${s.kind.toUpperCase()}] ${s.title} ($when · ${_fmtMin(s.startMinutes)}–${_fmtMin(s.endMinutes)})';
+          })
+          .join('\n');
+      return 'Found ${matches.length} upcoming calendar item(s):\n$list';
+    }
+
+    if (q.contains('overdue') || q.contains('late') || q.contains('lagpas')) {
+      final overdue =
+          tasks
+              .where(
+                (t) =>
+                    (t.status == TaskStatus.todo ||
+                        t.status == TaskStatus.inProgress) &&
+                    t.dueDate != null &&
+                    t.dueDate!.toLocal().isBefore(now),
+              )
+              .toList()
+            ..sort((a, b) => a.dueDate!.compareTo(b.dueDate!));
+      if (overdue.isEmpty) {
+        return 'Great news — you have 0 overdue tasks right now.';
+      }
+      final list = overdue
+          .take(5)
+          .map((t) => '• ${t.title} (Due ${AppStrings.formatDate(t.dueDate!)})')
+          .join('\n');
+      return 'You have ${overdue.length} overdue task(s):\n$list';
     }
 
     if (q.contains('deadline') ||
@@ -375,7 +615,7 @@ class LanguageIntelligence {
         return 'Based on your local records, you have 0 pending deadlines.';
       }
       final top = active
-          .take(3)
+          .take(4)
           .map((t) {
             final due = t.dueDate != null
                 ? AppStrings.formatDate(t.dueDate!)
@@ -387,36 +627,70 @@ class LanguageIntelligence {
     }
 
     if (q.contains('spend') ||
+        q.contains('spent') ||
         q.contains('expense') ||
         q.contains('gastos') ||
         q.contains('money') ||
         q.contains('peso') ||
         q.contains('pera') ||
         q.contains('budget')) {
+      String scopeLabel = 'all-time';
+      List<LedgerTransactionModel> scoped = transactions;
+      if (q.contains('today') || q.contains('ngayon')) {
+        scopeLabel = 'today';
+        scoped = transactions
+            .where((t) => !t.occurredAt.toLocal().isBefore(todayStart))
+            .toList();
+      } else if (q.contains('week') || q.contains('linggo')) {
+        scopeLabel = 'this week';
+        final weekStart = todayStart.subtract(Duration(days: now.weekday - 1));
+        scoped = transactions
+            .where((t) => !t.occurredAt.toLocal().isBefore(weekStart))
+            .toList();
+      } else if (q.contains('month') || q.contains('buwan')) {
+        scopeLabel = 'this month';
+        scoped = transactions.where((t) {
+          final l = t.occurredAt.toLocal();
+          return l.year == now.year && l.month == now.month;
+        }).toList();
+      }
       int exp = 0;
       int inc = 0;
-      for (final t in transactions) {
+      for (final t in scoped) {
         if (t.type == TransactionType.expense) exp += t.amountCentavos;
         if (t.type == TransactionType.income) inc += t.amountCentavos;
       }
-      return 'Local ledger totals: Income ${AppStrings.formatPhpFromCentavos(inc)}, '
-          'Expenses ${AppStrings.formatPhpFromCentavos(exp)} across ${transactions.length} record(s).';
+      return 'Local ledger totals ($scopeLabel): Income ${AppStrings.formatPhpFromCentavos(inc)}, '
+          'Expenses ${AppStrings.formatPhpFromCentavos(exp)} across ${scoped.length} record(s).';
     }
 
     if (q.contains('class') ||
         q.contains('sched') ||
         q.contains('klase') ||
         q.contains('pasok')) {
-      if (schedules.isEmpty) {
+      final activeSched = schedules.where((s) {
+        if (s.specificDate == null) return true;
+        final d = s.specificDate!.toLocal();
+        return !DateTime(d.year, d.month, d.day).isBefore(todayStart);
+      }).toList();
+      if (activeSched.isEmpty) {
         return 'No schedule entries are currently saved in your timetable.';
       }
-      final list = schedules
-          .take(4)
-          .map((s) => '• ${s.title} (Day ${s.dayOfWeek})')
+      final list = activeSched
+          .take(5)
+          .map((s) {
+            final when = s.specificDate != null
+                ? AppStrings.formatDate(s.specificDate!)
+                : _dayShort(s.dayOfWeek);
+            return '• ${s.title} ($when · ${_fmtMin(s.startMinutes)}–${_fmtMin(s.endMinutes)})';
+          })
           .join('\n');
-      return 'Found ${schedules.length} schedule block(s):\n$list';
+      return 'Found ${activeSched.length} schedule block(s):\n$list';
     }
 
-    return 'I only answer from your local stored data (tasks, schedule, and peso ledger) and cannot invent external facts. Try asking: "What are my upcoming deadlines?", "How much did I spend?", or "Show my classes".';
+    return 'I only answer from your local stored data (tasks, exams/classes, and peso ledger) and cannot invent external facts. Try asking: "What are my upcoming deadlines?", "What exams do I have this week?", "What tasks are overdue?", or "How much have I spent this month?".';
   }
+
+  static String _dayShort(int d) =>
+      const ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][d.clamp(1, 7)];
 }

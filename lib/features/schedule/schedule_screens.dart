@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -108,15 +109,22 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
   ]) async {
     final titleCtrl = TextEditingController(text: existing?.title ?? '');
     final roomCtrl = TextEditingController(text: existing?.room ?? '');
+    final subjects = ref.read(subjectsProvider);
+    String? subjectId = existing?.subjectId;
+    if (subjects.isNotEmpty &&
+        subjectId != null &&
+        !subjects.any((s) => s.id == subjectId)) {
+      subjectId = null;
+    }
     int startMin = existing?.startMinutes ?? 9 * 60;
     int endMin = existing?.endMinutes ?? 10 * 60 + 30;
     String kind = existing?.kind ?? (prefillDate != null ? 'exam' : 'class');
-    bool isDated =
-        existing?.specificDate != null ||
-        prefillDate != null ||
-        kind == 'exam' ||
-        kind == 'quiz' ||
-        kind == 'event';
+    bool isDated = existing != null
+        ? existing.specificDate != null
+        : (prefillDate != null ||
+              kind == 'exam' ||
+              kind == 'quiz' ||
+              kind == 'event');
     DateTime chosenDate =
         existing?.specificDate?.toLocal() ?? prefillDate ?? _selectedDate;
     int day = isDated
@@ -189,6 +197,29 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                     });
                   },
                 ),
+                if (subjects.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String?>(
+                    initialValue: subjectId,
+                    decoration: const InputDecoration(
+                      labelText: 'Subject (optional)',
+                      prefixIcon: Icon(Icons.book_outlined),
+                    ),
+                    items: [
+                      const DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text('No Subject'),
+                      ),
+                      ...subjects.map(
+                        (s) => DropdownMenuItem<String?>(
+                          value: s.id,
+                          child: Text('${s.code} · ${s.title}'),
+                        ),
+                      ),
+                    ],
+                    onChanged: (v) => setS(() => subjectId = v),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 SegmentedButton<bool>(
                   segments: const [
@@ -335,6 +366,7 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
             ScheduleEntryModel(
               id: existing?.id ?? _uuid.v4(),
               title: titleCtrl.text.trim(),
+              subjectId: subjectId,
               dayOfWeek: dateOnly?.weekday ?? day,
               startMinutes: startMin,
               endMinutes: endMin,
@@ -452,6 +484,9 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
     );
 
     if (ok == true && mounted) {
+      if (ref.read(preferencesProvider).hapticsEnabled) {
+        HapticFeedback.lightImpact();
+      }
       final now = DateTime.now().toUtc();
       final due = DateTime(
         date.year,
@@ -460,19 +495,18 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
         dueTime.hour,
         dueTime.minute,
       );
-      await ref
-          .read(tasksProvider.notifier)
-          .upsert(
-            TaskModel(
-              id: _uuid.v4(),
-              title: titleCtrl.text.trim(),
-              notes: notesCtrl.text.trim(),
-              dueDate: due,
-              priority: priority,
-              createdAt: now,
-              updatedAt: now,
-            ),
-          );
+      final newTask = TaskModel(
+        id: _uuid.v4(),
+        title: titleCtrl.text.trim(),
+        notes: notesCtrl.text.trim(),
+        dueDate: due,
+        priority: priority,
+        manualPriorityOverride: priority,
+        createdAt: now,
+        updatedAt: now,
+      );
+      await ref.read(tasksProvider.notifier).upsert(newTask);
+      await recordTaskHistory(ref, newTask, 'created');
     }
   }
 
@@ -505,6 +539,7 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
             onPressed: () async {
               final lines = textCtrl.text.split('\n');
               int imported = 0;
+              int skipped = 0;
               final dayMap = {
                 'mon': 1,
                 'tue': 2,
@@ -519,13 +554,31 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                 caseSensitive: false,
               );
               for (final raw in lines) {
-                final m = regex.firstMatch(raw.trim());
-                if (m == null) continue;
+                final trimmed = raw.trim();
+                if (trimmed.isEmpty) continue;
+                final m = regex.firstMatch(trimmed);
+                if (m == null) {
+                  skipped++;
+                  continue;
+                }
                 final day = dayMap[m.group(1)!.toLowerCase()] ?? 1;
-                final start =
-                    int.parse(m.group(2)!) * 60 + int.parse(m.group(3)!);
-                final end =
-                    int.parse(m.group(4)!) * 60 + int.parse(m.group(5)!);
+                final sh = int.parse(m.group(2)!);
+                final sm = int.parse(m.group(3)!);
+                final eh = int.parse(m.group(4)!);
+                final em = int.parse(m.group(5)!);
+                if (sh < 0 ||
+                    sh >= 24 ||
+                    sm < 0 ||
+                    sm >= 60 ||
+                    eh < 0 ||
+                    eh >= 24 ||
+                    em < 0 ||
+                    em >= 60) {
+                  skipped++;
+                  continue;
+                }
+                final start = sh * 60 + sm;
+                final end = eh * 60 + em;
                 final title = m.group(6)!.trim();
                 if (end > start && title.isNotEmpty) {
                   await ref
@@ -541,6 +594,8 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                         ),
                       );
                   imported++;
+                } else {
+                  skipped++;
                 }
               }
               if (ctx.mounted) {
@@ -548,7 +603,9 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text('Imported $imported schedule block(s).'),
+                      content: Text(
+                        'Imported $imported schedule block(s)${skipped > 0 ? ' ($skipped skipped)' : ''}.',
+                      ),
                     ),
                   );
                 }
@@ -581,22 +638,15 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
     List<ScheduleEntryModel> entries,
   ) {
     final dots = <Color>[];
+    bool matchesDay(ScheduleEntryModel e) =>
+        (e.specificDate != null && _sameCalendarDay(e.specificDate!, day)) ||
+        (e.specificDate == null && e.dayOfWeek == day.weekday);
     final hasExam =
         _matchesCategoryFilter('exam') &&
-        entries.any(
-          (e) =>
-              e.kind == 'exam' &&
-              e.specificDate != null &&
-              _sameCalendarDay(e.specificDate!, day),
-        );
+        entries.any((e) => e.kind == 'exam' && matchesDay(e));
     final hasQuiz =
         _matchesCategoryFilter('quiz') &&
-        entries.any(
-          (e) =>
-              e.kind == 'quiz' &&
-              e.specificDate != null &&
-              _sameCalendarDay(e.specificDate!, day),
-        );
+        entries.any((e) => e.kind == 'quiz' && matchesDay(e));
     final hasDeadline =
         _matchesCategoryFilter('deadline') &&
         tasks.any(
@@ -611,18 +661,13 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
         entries.any(
           (e) =>
               (e.kind == 'event' || e.kind == 'group_meeting') &&
-              e.specificDate != null &&
-              _sameCalendarDay(e.specificDate!, day),
+              matchesDay(e),
         );
     final hasClass =
         (_showClassesOnGrid || _categoryFilter == 'class') &&
         _matchesCategoryFilter('class') &&
         entries.any(
-          (e) =>
-              (e.kind == 'class' || e.kind == 'study') &&
-              ((e.specificDate != null &&
-                      _sameCalendarDay(e.specificDate!, day)) ||
-                  (e.specificDate == null && e.dayOfWeek == day.weekday)),
+          (e) => (e.kind == 'class' || e.kind == 'study') && matchesDay(e),
         );
 
     if (hasExam) dots.add(AppColors.coral);
@@ -998,17 +1043,88 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                               leading: Checkbox(
                                 value: isDone,
                                 onChanged: (v) async {
+                                  if (ref
+                                      .read(preferencesProvider)
+                                      .hapticsEnabled) {
+                                    HapticFeedback.lightImpact();
+                                  }
+                                  final completing = v == true;
+                                  final nowUtc = DateTime.now().toUtc();
+                                  final next = t.copyWith(
+                                    status: completing
+                                        ? TaskStatus.completed
+                                        : TaskStatus.todo,
+                                    clearRecurrence: completing,
+                                    updatedAt: nowUtc,
+                                    version: t.version + 1,
+                                  );
                                   await ref
                                       .read(tasksProvider.notifier)
-                                      .upsert(
-                                        t.copyWith(
-                                          status: v == true
-                                              ? TaskStatus.completed
-                                              : TaskStatus.todo,
-                                          updatedAt: DateTime.now().toUtc(),
-                                          version: t.version + 1,
-                                        ),
+                                      .upsert(next);
+                                  await recordTaskHistory(
+                                    ref,
+                                    next,
+                                    completing ? 'completed' : 'reopened',
+                                  );
+                                  if (completing &&
+                                      t.recurrenceRule != null &&
+                                      t.dueDate != null) {
+                                    final DateTime? nextDue = switch (
+                                      t.recurrenceRule
+                                    ) {
+                                      'daily' => t.dueDate!.add(
+                                        const Duration(days: 1),
+                                      ),
+                                      'weekly' => t.dueDate!.add(
+                                        const Duration(days: 7),
+                                      ),
+                                      'monthly' => () {
+                                        final dl = t.dueDate!.toLocal();
+                                        return DateTime(
+                                          dl.year,
+                                          dl.month + 1,
+                                          dl.day,
+                                          dl.hour,
+                                          dl.minute,
+                                        );
+                                      }(),
+                                      _ => null,
+                                    };
+                                    if (nextDue != null) {
+                                      final draftNext = TaskModel(
+                                        id: _uuid.v4(),
+                                        title: t.title,
+                                        notes: t.notes,
+                                        subjectId: t.subjectId,
+                                        dueDate: nextDue,
+                                        manualPriorityOverride:
+                                            t.manualPriorityOverride,
+                                        importanceWeight: t.importanceWeight,
+                                        estimatedMinutes: t.estimatedMinutes,
+                                        subtasks: t.subtasks
+                                            .map(
+                                              (s) => s.copyWith(done: false),
+                                            )
+                                            .toList(),
+                                        recurrenceRule: t.recurrenceRule,
+                                        createdAt: nowUtc,
+                                        updatedAt: nowUtc,
                                       );
+                                      final nextTask = draftNext.copyWith(
+                                        priority: SmartPriorityEngine.evaluate(
+                                          draftNext,
+                                        ).effectivePriority,
+                                      );
+                                      await ref
+                                          .read(tasksProvider.notifier)
+                                          .upsert(nextTask);
+                                      await recordTaskHistory(
+                                        ref,
+                                        nextTask,
+                                        'recurring_spawned',
+                                      );
+                                    }
+                                  }
                                 },
                               ),
                               title: Text(
@@ -1110,14 +1226,17 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
     final entries = ref.watch(schedulesProvider);
     final tasks = ref.watch(tasksProvider);
     final conflicts = SmartConflictDetector.detect(entries);
-    final freeSlots = FreeTimePlanner.findSlots(
-      dayOfWeek: _selectedDay,
-      schedule: entries,
-    );
 
     final now = DateTime.now();
     final todayStart = DateTime(now.year, now.month, now.day);
     final nowMin = now.hour * 60 + now.minute;
+    final weekMonday = todayStart.subtract(Duration(days: now.weekday - 1));
+    final targetDayDate = weekMonday.add(Duration(days: _selectedDay - 1));
+    final freeSlots = FreeTimePlanner.findSlots(
+      dayOfWeek: _view == 'month' ? _selectedDate.weekday : _selectedDay,
+      schedule: entries,
+      targetDate: _view == 'month' ? _selectedDate : targetDayDate,
+    );
     final todayClasses =
         entries
             .where(
@@ -1132,15 +1251,21 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
     final nextClass = todayClasses.isNotEmpty ? todayClasses.first : null;
 
     final upcomingExamsOrQuizzes =
-        entries
-            .where(
-              (e) =>
-                  (e.kind == 'exam' || e.kind == 'quiz') &&
-                  e.specificDate != null &&
-                  !e.specificDate!.toLocal().isBefore(todayStart),
-            )
-            .toList()
-          ..sort((a, b) => a.specificDate!.compareTo(b.specificDate!));
+        entries.where((e) {
+            if (e.kind != 'exam' && e.kind != 'quiz') return false;
+            if (e.specificDate == null) return false;
+            final sd = e.specificDate!.toLocal();
+            final sdDay = DateTime(sd.year, sd.month, sd.day);
+            if (sdDay.isBefore(todayStart)) return false;
+            if (_sameCalendarDay(sd, now) && e.endMinutes <= nowMin) {
+              return false;
+            }
+            return true;
+          }).toList()
+          ..sort((a, b) {
+            final cmp = a.specificDate!.compareTo(b.specificDate!);
+            return cmp != 0 ? cmp : a.startMinutes.compareTo(b.startMinutes);
+          });
 
     final monthDeadlinesCount = tasks
         .where(
@@ -1165,13 +1290,18 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
     final visibleEntries = _view == 'day'
         ? entries
               .where(
-                (e) =>
-                    e.specificDate == null
-                        ? e.dayOfWeek == _selectedDay
-                        : e.specificDate!.toLocal().weekday == _selectedDay,
+                (e) => e.specificDate == null
+                    ? e.dayOfWeek == _selectedDay
+                    : _sameCalendarDay(e.specificDate!, targetDayDate),
               )
               .toList()
-        : entries;
+        : entries
+              .where(
+                (e) =>
+                    e.specificDate == null ||
+                    !e.specificDate!.toLocal().isBefore(todayStart),
+              )
+              .toList();
 
     return Scaffold(
       appBar: AppBar(
@@ -1235,7 +1365,18 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                   const SizedBox(height: 6),
                   Text(
                     upcomingExamsOrQuizzes.isNotEmpty
-                        ? 'Next: ${upcomingExamsOrQuizzes.first.title} in ${upcomingExamsOrQuizzes.first.specificDate!.toLocal().difference(todayStart).inDays}d'
+                        ? () {
+                            final first = upcomingExamsOrQuizzes.first;
+                            final sd = first.specificDate!.toLocal();
+                            final sdDay = DateTime(sd.year, sd.month, sd.day);
+                            final daysDiff = sdDay
+                                .difference(todayStart)
+                                .inDays;
+                            final whenLabel = daysDiff == 0
+                                ? 'Today'
+                                : 'in ${daysDiff}d';
+                            return 'Next: ${first.title} $whenLabel';
+                          }()
                         : '$monthDeadlinesCount deadlines · $monthSpecialCount exams/quizzes/events this month',
                     style: Theme.of(
                       context,
@@ -1427,8 +1568,51 @@ class CampusModeScreen extends ConsumerStatefulWidget {
 class _CampusModeScreenState extends ConsumerState<CampusModeScreen> {
   final Set<String> _packedItems = {};
 
+  static String _tomorrowKey() {
+    final now = DateTime.now();
+    final t = DateTime(now.year, now.month, now.day + 1);
+    return '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPackedState();
+  }
+
+  Future<void> _loadPackedState() async {
+    final rec = await ref
+        .read(appDatabaseProvider)
+        .getRecord(StorageStores.preferences, 'campus_pack_state');
+    if (!mounted) return;
+    final key = _tomorrowKey();
+    setState(() {
+      _packedItems.clear();
+      if (rec != null && rec['dateKey'] == key) {
+        final raw = (rec['items'] as List?)?.whereType<String>() ?? const [];
+        _packedItems.addAll(raw);
+      }
+    });
+  }
+
+  Future<void> _togglePacked(String id, bool? checked) async {
+    setState(() {
+      checked == true ? _packedItems.add(id) : _packedItems.remove(id);
+    });
+    await ref.read(appDatabaseProvider).putRecord(
+      StorageStores.preferences,
+      'campus_pack_state',
+      {
+        'id': 'campus_pack_state',
+        'dateKey': _tomorrowKey(),
+        'items': _packedItems.toList(),
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen(dataEpochProvider, (_, _) => _loadPackedState());
     final now = DateTime.now();
     final tomorrow = DateTime(now.year, now.month, now.day + 1);
     final schedules = ref.watch(schedulesProvider);
@@ -1436,23 +1620,33 @@ class _CampusModeScreenState extends ConsumerState<CampusModeScreen> {
     final tasks = ref.watch(tasksProvider);
 
     final tomorrowClasses =
-        schedules.where((s) => s.dayOfWeek == tomorrow.weekday).toList()
+        schedules
+            .where(
+              (s) =>
+                  (s.specificDate != null &&
+                      _sameCalendarDay(s.specificDate!, tomorrow)) ||
+                  (s.specificDate == null && s.dayOfWeek == tomorrow.weekday),
+            )
+            .toList()
           ..sort((a, b) => a.startMinutes.compareTo(b.startMinutes));
 
     final tomorrowSubjectIds = {
       for (final c in tomorrowClasses)
         if (c.subjectId != null) c.subjectId!,
     };
-    final tomorrowSubjects = tomorrowSubjectIds.isNotEmpty
-        ? subjects.where((s) => tomorrowSubjectIds.contains(s.id)).toList()
-        : subjects.where((s) {
-            final tText = tomorrowClasses
-                .map((c) => c.title.toLowerCase())
-                .join(' ');
-            return tomorrowClasses.isEmpty ||
-                tText.contains(s.code.toLowerCase()) ||
-                tText.contains(s.title.toLowerCase());
-          }).toList();
+    final tomorrowSubjects = tomorrowClasses.isEmpty
+        ? const <SubjectModel>[]
+        : (tomorrowSubjectIds.isNotEmpty
+              ? subjects
+                    .where((s) => tomorrowSubjectIds.contains(s.id))
+                    .toList()
+              : subjects.where((s) {
+                  final tText = tomorrowClasses
+                      .map((c) => c.title.toLowerCase())
+                      .join(' ');
+                  return tText.contains(s.code.toLowerCase()) ||
+                      tText.contains(s.title.toLowerCase());
+                }).toList());
     final packSubjects = tomorrowSubjects
         .where((s) => s.materials.isNotEmpty)
         .toList();
@@ -1461,10 +1655,10 @@ class _CampusModeScreenState extends ConsumerState<CampusModeScreen> {
         .where(
           (t) =>
               t.status != TaskStatus.completed &&
+              t.status != TaskStatus.archived &&
+              t.status != TaskStatus.trashed &&
               t.dueDate != null &&
-              t.dueDate!.year == tomorrow.year &&
-              t.dueDate!.month == tomorrow.month &&
-              t.dueDate!.day == tomorrow.day,
+              _sameCalendarDay(t.dueDate!, tomorrow),
         )
         .toList();
 
@@ -1505,11 +1699,7 @@ class _CampusModeScreenState extends ConsumerState<CampusModeScreen> {
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       value: _packedItems.contains('cls_${c.id}'),
-                      onChanged: (v) => setState(() {
-                        v == true
-                            ? _packedItems.add('cls_${c.id}')
-                            : _packedItems.remove('cls_${c.id}');
-                      }),
+                      onChanged: (v) => _togglePacked('cls_${c.id}', v),
                       title: Text(
                         '${_fmtMinutes(c.startMinutes)}: ${c.title} ${c.room}',
                       ),
@@ -1524,11 +1714,7 @@ class _CampusModeScreenState extends ConsumerState<CampusModeScreen> {
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       value: _packedItems.contains('tsk_${t.id}'),
-                      onChanged: (v) => setState(() {
-                        v == true
-                            ? _packedItems.add('tsk_${t.id}')
-                            : _packedItems.remove('tsk_${t.id}');
-                      }),
+                      onChanged: (v) => _togglePacked('tsk_${t.id}', v),
                       title: Text(t.title),
                     ),
                 if (packSubjects.isNotEmpty) ...[
@@ -1540,11 +1726,7 @@ class _CampusModeScreenState extends ConsumerState<CampusModeScreen> {
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         value: _packedItems.contains('mat_${sub.id}_$m'),
-                        onChanged: (v) => setState(() {
-                          v == true
-                              ? _packedItems.add('mat_${sub.id}_$m')
-                              : _packedItems.remove('mat_${sub.id}_$m');
-                        }),
+                        onChanged: (v) => _togglePacked('mat_${sub.id}_$m', v),
                         title: Text('${sub.code}: $m'),
                       ),
                 ],
@@ -1786,8 +1968,10 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
   int _focusMinutes = 25;
   int _remainingSeconds = 25 * 60;
   bool _running = false;
+  bool _isBreak = false;
   bool _ambientSoundOn = false;
   Timer? _timer;
+  DateTime? _endAt;
   int _completedSessionsToday = 0;
   int _totalSessionsAll = 0;
   int _loggedMinutesTotal = 0;
@@ -1796,6 +1980,95 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
   void initState() {
     super.initState();
     _loadFocusStats();
+    _restoreActiveTimer();
+  }
+
+  Future<void> _persistTimerState() async {
+    if (_endAt == null) return;
+    await ref.read(appDatabaseProvider).putRecord(
+      StorageStores.preferences,
+      'focus_active_timer',
+      {
+        'id': 'focus_active_timer',
+        'endAtMs': _endAt!.millisecondsSinceEpoch,
+        'focusMinutes': _focusMinutes,
+        'isBreak': _isBreak,
+      },
+    );
+  }
+
+  Future<void> _clearTimerState() async {
+    await ref
+        .read(appDatabaseProvider)
+        .deleteRecord(StorageStores.preferences, 'focus_active_timer');
+  }
+
+  Future<void> _restoreActiveTimer() async {
+    final rec = await ref
+        .read(appDatabaseProvider)
+        .getRecord(StorageStores.preferences, 'focus_active_timer');
+    if (!mounted || rec == null) return;
+    final endAtMs = (rec['endAtMs'] as num?)?.toInt();
+    final mins = (rec['focusMinutes'] as num?)?.toInt() ?? 25;
+    final isBreak = rec['isBreak'] == true;
+    if (endAtMs == null) return;
+    final endAt = DateTime.fromMillisecondsSinceEpoch(endAtMs);
+    final left = endAt.difference(DateTime.now()).inSeconds;
+    if (left <= 0) {
+      await _clearTimerState();
+      if (!isBreak && mins > 0) {
+        await _logCompletedSession(mins);
+      }
+      if (mounted) {
+        setState(() {
+          _running = false;
+          _endAt = null;
+          _focusMinutes = mins;
+          _isBreak = isBreak;
+          _remainingSeconds = mins * 60;
+        });
+      }
+    } else {
+      setState(() {
+        _focusMinutes = mins;
+        _isBreak = isBreak;
+        _remainingSeconds = left;
+        _endAt = endAt;
+        _running = true;
+      });
+      _startTicker();
+    }
+  }
+
+  void _startTicker() {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 1), (t) async {
+      final left = _endAt == null
+          ? _remainingSeconds - 1
+          : _endAt!.difference(DateTime.now()).inSeconds;
+      if (left <= 0) {
+        t.cancel();
+        _endAt = null;
+        await _clearTimerState();
+        if (!_isBreak) {
+          await _logCompletedSession(_focusMinutes);
+        } else if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Break finished! Ready for next focus block.'),
+            ),
+          );
+        }
+        if (mounted) {
+          setState(() {
+            _running = false;
+            _remainingSeconds = _focusMinutes * 60;
+          });
+        }
+      } else {
+        if (mounted) setState(() => _remainingSeconds = left);
+      }
+    });
   }
 
   Future<void> _loadFocusStats() async {
@@ -1827,24 +2100,15 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
   void _toggleTimer() {
     if (_running) {
       _timer?.cancel();
+      _endAt = null;
+      _clearTimerState();
       setState(() => _running = false);
       return;
     }
+    _endAt = DateTime.now().add(Duration(seconds: _remainingSeconds));
     setState(() => _running = true);
-    _timer = Timer.periodic(const Duration(seconds: 1), (t) async {
-      if (_remainingSeconds <= 1) {
-        t.cancel();
-        await _logCompletedSession(_focusMinutes);
-        if (mounted) {
-          setState(() {
-            _running = false;
-            _remainingSeconds = _focusMinutes * 60;
-          });
-        }
-      } else {
-        if (mounted) setState(() => _remainingSeconds--);
-      }
-    });
+    _persistTimerState();
+    _startTicker();
   }
 
   Future<void> _logCompletedSession(int mins) async {
@@ -1874,6 +2138,7 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(dataEpochProvider, (_, _) => _loadFocusStats());
     final tasks = ref.watch(tasksProvider);
     final completedTasks = tasks
         .where((t) => t.status == TaskStatus.completed)
@@ -1904,7 +2169,9 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
                 const SizedBox(height: 6),
                 Text(
                   _running
-                      ? 'Focus Session Running'
+                      ? (_isBreak
+                            ? 'Break Timer Running'
+                            : 'Focus Session Running')
                       : 'Distraction-Free Study Timer',
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
@@ -1988,7 +2255,7 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            '$_focusMinutes min block',
+                            '$_focusMinutes min ${_isBreak ? 'break' : 'block'}',
                             style: Theme.of(context).textTheme.labelMedium
                                 ?.copyWith(color: AppColors.cyan),
                           ),
@@ -2010,6 +2277,7 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
                             ? null
                             : (_) => setState(() {
                                 _focusMinutes = m;
+                                _isBreak = m == 5;
                                 _remainingSeconds = m * 60;
                               }),
                       ),
@@ -2026,6 +2294,7 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
                       ? null
                       : (v) => setState(() {
                           _focusMinutes = v.round();
+                          _isBreak = false;
                           _remainingSeconds = _focusMinutes * 60;
                         }),
                 ),
@@ -2046,6 +2315,8 @@ class _FocusSpaceScreenState extends ConsumerState<FocusSpaceScreen> {
                     OutlinedButton.icon(
                       onPressed: () {
                         _timer?.cancel();
+                        _endAt = null;
+                        _clearTimerState();
                         setState(() {
                           _running = false;
                           _remainingSeconds = _focusMinutes * 60;

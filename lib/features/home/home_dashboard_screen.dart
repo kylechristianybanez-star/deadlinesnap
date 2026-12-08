@@ -10,12 +10,16 @@ import '../../core/widgets/glass_card.dart';
 import '../../data/repositories/app_repositories.dart';
 import '../../domain/finance/ledger_analytics_engine.dart';
 import '../../domain/models/app_models.dart';
+import '../../services/sync/sync_and_backup_service.dart';
 import '../startup/startup_flow.dart';
 
 /// Home tab displaying academic/financial summaries, upcoming deadlines,
 /// four quick actions (Scan, Voice, Calculator, Tools), and customizable cards.
 class HomeDashboardScreen extends ConsumerStatefulWidget {
   const HomeDashboardScreen({super.key});
+
+  static void resetNoticeFlag() =>
+      _HomeDashboardScreenState._noticeShownThisSession = false;
 
   @override
   ConsumerState<HomeDashboardScreen> createState() =>
@@ -24,6 +28,11 @@ class HomeDashboardScreen extends ConsumerStatefulWidget {
 
 class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
   static bool _noticeShownThisSession = false;
+  DateTime _trackedToday = DateTime(
+    DateTime.now().year,
+    DateTime.now().month,
+    DateTime.now().day,
+  );
   DateTime _selectedStripDate = DateTime(
     DateTime.now().year,
     DateTime.now().month,
@@ -371,7 +380,10 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
                         labelStyle: const TextStyle(color: Colors.white),
                       ),
                       Chip(
-                        label: Text(strings.t('guest_mode')),
+                        label: Text(
+                          ref.watch(syncServiceProvider).currentAccountEmail ??
+                              strings.t('guest_mode'),
+                        ),
                         backgroundColor: Colors.black26,
                         labelStyle: const TextStyle(color: Colors.white),
                       ),
@@ -489,6 +501,15 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
   ) {
     final today = DateTime(now.year, now.month, now.day);
     final weekStart = today.subtract(Duration(days: today.weekday - 1));
+    if (!_sameDay(_trackedToday, today)) {
+      final prevToday = _trackedToday;
+      _trackedToday = today;
+      if (_sameDay(_selectedStripDate, prevToday) ||
+          _selectedStripDate.isBefore(weekStart) ||
+          _selectedStripDate.isAfter(weekStart.add(const Duration(days: 6)))) {
+        _selectedStripDate = today;
+      }
+    }
     const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
     final dayTasks = activeTasks
@@ -499,10 +520,13 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
     final dayEvents = schedules
         .where(
           (e) =>
-              e.specificDate != null &&
-              _sameDay(e.specificDate!, _selectedStripDate),
+              (e.specificDate != null &&
+                  _sameDay(e.specificDate!, _selectedStripDate)) ||
+              (e.specificDate == null &&
+                  e.dayOfWeek == _selectedStripDate.weekday),
         )
-        .toList();
+        .toList()
+      ..sort((a, b) => a.startMinutes.compareTo(b.startMinutes));
 
     return GlassCard(
       borderColor: AppColors.cyan.withValues(alpha: 0.35),
@@ -540,17 +564,15 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
                       final d = weekStart.add(Duration(days: i));
                       final isSelected = _sameDay(d, _selectedStripDate);
                       final isToday = _sameDay(d, today);
+                      bool matchesStripDay(ScheduleEntryModel e) =>
+                          (e.specificDate != null &&
+                              _sameDay(e.specificDate!, d)) ||
+                          (e.specificDate == null && e.dayOfWeek == d.weekday);
                       final hasExam = schedules.any(
-                        (e) =>
-                            e.kind == 'exam' &&
-                            e.specificDate != null &&
-                            _sameDay(e.specificDate!, d),
+                        (e) => e.kind == 'exam' && matchesStripDay(e),
                       );
                       final hasQuiz = schedules.any(
-                        (e) =>
-                            e.kind == 'quiz' &&
-                            e.specificDate != null &&
-                            _sameDay(e.specificDate!, d),
+                        (e) => e.kind == 'quiz' && matchesStripDay(e),
                       );
                       final hasDeadline = activeTasks.any(
                         (t) => t.dueDate != null && _sameDay(t.dueDate!, d),
@@ -558,14 +580,19 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
                       final hasEvent = schedules.any(
                         (e) =>
                             (e.kind == 'event' || e.kind == 'group_meeting') &&
-                            e.specificDate != null &&
-                            _sameDay(e.specificDate!, d),
+                            matchesStripDay(e),
+                      );
+                      final hasClass = schedules.any(
+                        (e) =>
+                            (e.kind == 'class' || e.kind == 'study') &&
+                            matchesStripDay(e),
                       );
                       final dots = [
                         if (hasExam) AppColors.coral,
                         if (hasQuiz) AppColors.amber,
                         if (hasDeadline) AppColors.cyan,
                         if (hasEvent) AppColors.violetSoft,
+                        if (hasClass) AppColors.emerald,
                       ];
 
                       return GestureDetector(
@@ -664,24 +691,31 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
                     style: Theme.of(context).textTheme.bodySmall,
                   )
                 else ...[
-                  for (final e in dayEvents.take(2))
+                  for (final e in dayEvents.take(3))
                     ListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       leading: Icon(
-                        e.kind == 'exam'
-                            ? Icons.fact_check_rounded
-                            : (e.kind == 'quiz'
-                                  ? Icons.quiz_rounded
-                                  : Icons.celebration_rounded),
+                        switch (e.kind) {
+                          'exam' => Icons.fact_check_rounded,
+                          'quiz' => Icons.quiz_rounded,
+                          'group_meeting' => Icons.groups_rounded,
+                          'class' => Icons.class_rounded,
+                          'study' => Icons.menu_book_rounded,
+                          _ => Icons.celebration_rounded,
+                        },
                         size: 18,
-                        color: e.kind == 'exam'
-                            ? AppColors.coral
-                            : (e.kind == 'quiz'
-                                  ? AppColors.amber
-                                  : AppColors.violetSoft),
+                        color: switch (e.kind) {
+                          'exam' => AppColors.coral,
+                          'quiz' => AppColors.amber,
+                          'class' => AppColors.emerald,
+                          'study' => AppColors.cyan,
+                          _ => AppColors.violetSoft,
+                        },
                       ),
-                      title: Text('${e.kind.toUpperCase()}: ${e.title}'),
+                      title: Text(
+                        '${e.kind.replaceAll('_', ' ').toUpperCase()}: ${e.title}',
+                      ),
                       onTap: () => context.push('/academic/schedule'),
                     ),
                   for (final t in dayTasks.take(2))

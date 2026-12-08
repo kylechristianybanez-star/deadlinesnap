@@ -20,6 +20,7 @@ class AnimatedSplashScreen extends ConsumerStatefulWidget {
 class _AnimatedSplashScreenState extends ConsumerState<AnimatedSplashScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  bool _navigated = false;
 
   @override
   void initState() {
@@ -33,7 +34,8 @@ class _AnimatedSplashScreenState extends ConsumerState<AnimatedSplashScreen>
 
   Future<void> _advance() async {
     await Future<void>.delayed(const Duration(milliseconds: 550));
-    if (!mounted) return;
+    if (!mounted || _navigated) return;
+    _navigated = true;
     final prefs = ref.read(preferencesProvider);
     if (!prefs.onboardingCompleted) {
       context.go('/onboarding');
@@ -97,6 +99,7 @@ class _AnimatedSplashScreenState extends ConsumerState<AnimatedSplashScreen>
                 const SizedBox(height: 20),
                 TextButton(
                   onPressed: () async {
+                    _navigated = true;
                     final prefs = ref.read(preferencesProvider);
                     if (!prefs.onboardingCompleted) {
                       await ref
@@ -305,13 +308,18 @@ class _StartupSupportNoticeDialogState
     extends ConsumerState<StartupSupportNoticeDialog> {
   bool _dontShowAgain = false;
 
-  Future<void> _dismiss() async {
-    if (_dontShowAgain) {
-      final prefs = ref.read(preferencesProvider);
+  Future<void> _persistDontShowIfChecked() async {
+    if (!_dontShowAgain) return;
+    final prefs = ref.read(preferencesProvider);
+    if (!prefs.dontShowStartupSupportNotice) {
       await ref
           .read(preferencesProvider.notifier)
           .update(prefs.copyWith(dontShowStartupSupportNotice: true));
     }
+  }
+
+  Future<void> _dismiss() async {
+    await _persistDontShowIfChecked();
     if (mounted) Navigator.of(context).pop();
   }
 
@@ -322,49 +330,51 @@ class _StartupSupportNoticeDialogState
       prefs.languageCode == 'fil' ? AppLanguage.fil : AppLanguage.en,
     );
 
-    return AlertDialog(
-      titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-      title: FuturisticDialogHeader(
-        icon: Icons.verified_user_outlined,
-        title: strings.t('welcome_free_title'),
-        accent: AppColors.emerald,
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(strings.t('welcome_free_body')),
-          const SizedBox(height: 12),
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            value: _dontShowAgain,
-            onChanged: (v) => setState(() => _dontShowAgain = v ?? false),
-            title: Text(strings.t('dont_show_again')),
-            controlAffinity: ListTileControlAffinity.leading,
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) {
+          _persistDontShowIfChecked();
+        }
+      },
+      child: AlertDialog(
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+        title: FuturisticDialogHeader(
+          icon: Icons.verified_user_outlined,
+          title: strings.t('welcome_free_title'),
+          accent: AppColors.emerald,
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(strings.t('welcome_free_body')),
+            const SizedBox(height: 12),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: _dontShowAgain,
+              onChanged: (v) => setState(() => _dontShowAgain = v ?? false),
+              title: Text(strings.t('dont_show_again')),
+              controlAffinity: ListTileControlAffinity.leading,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await _persistDontShowIfChecked();
+              if (context.mounted) {
+                Navigator.of(context).pop();
+                context.push('/profile/support');
+              }
+            },
+            child: const Text('Support Info (Adults)'),
+          ),
+          FilledButton(
+            onPressed: _dismiss,
+            child: Text(strings.t('continue_btn')),
           ),
         ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () async {
-            if (_dontShowAgain) {
-              final p = ref.read(preferencesProvider);
-              await ref
-                  .read(preferencesProvider.notifier)
-                  .update(p.copyWith(dontShowStartupSupportNotice: true));
-            }
-            if (context.mounted) {
-              Navigator.of(context).pop();
-              context.push('/profile/support');
-            }
-          },
-          child: const Text('Support Info (Adults)'),
-        ),
-        FilledButton(
-          onPressed: _dismiss,
-          child: Text(strings.t('continue_btn')),
-        ),
-      ],
     );
   }
 }

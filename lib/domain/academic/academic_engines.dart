@@ -19,6 +19,17 @@ class SmartPriorityEngine {
   const SmartPriorityEngine._();
 
   static PriorityAssessment evaluate(TaskModel task, {DateTime? now}) {
+    if (task.status == TaskStatus.completed ||
+        task.status == TaskStatus.archived ||
+        task.status == TaskStatus.trashed) {
+      return PriorityAssessment(
+        score: 0,
+        effectivePriority: task.manualPriorityOverride ?? TaskPriority.low,
+        rationale: 'Inactive (${task.status.name})',
+        isOverridden: task.manualPriorityOverride != null,
+      );
+    }
+
     final reference = now ?? DateTime.now();
     int score = (task.importanceWeight.clamp(1, 5)) * 10; // 10..50
     final reasons = <String>[
@@ -26,8 +37,10 @@ class SmartPriorityEngine {
     ];
 
     if (task.dueDate != null) {
-      final hours = task.dueDate!.difference(reference).inHours;
-      if (hours < 0) {
+      final dueLocal = task.dueDate!.toLocal();
+      final minutes = dueLocal.difference(reference).inMinutes;
+      final hours = dueLocal.difference(reference).inHours;
+      if (minutes < 0) {
         score += 45;
         reasons.add('Overdue (+45pt)');
       } else if (hours <= 24) {
@@ -63,12 +76,19 @@ class SmartPriorityEngine {
 
     final overridden = task.manualPriorityOverride != null;
     final effective = task.manualPriorityOverride ?? computed;
+    final effectiveScore = switch (task.manualPriorityOverride) {
+      TaskPriority.critical => 95,
+      TaskPriority.high => 70,
+      TaskPriority.medium => 45,
+      TaskPriority.low => 15,
+      null => clamped,
+    };
     if (overridden) {
       reasons.add('Manual override: ${effective.name.toUpperCase()}');
     }
 
     return PriorityAssessment(
-      score: clamped,
+      score: effectiveScore,
       effectivePriority: effective,
       rationale: reasons.join(' · '),
       isOverridden: overridden,
@@ -132,12 +152,23 @@ class ScheduleConflict {
 class SmartConflictDetector {
   const SmartConflictDetector._();
 
-  static List<ScheduleConflict> detect(List<ScheduleEntryModel> entries) {
+  static List<ScheduleConflict> detect(
+    List<ScheduleEntryModel> entries, {
+    DateTime? now,
+  }) {
+    final ref = now ?? DateTime.now();
+    final todayStart = DateTime(ref.year, ref.month, ref.day);
+    final active = entries.where((e) {
+      if (e.specificDate == null) return true;
+      final d = e.specificDate!.toLocal();
+      return !DateTime(d.year, d.month, d.day).isBefore(todayStart);
+    }).toList();
+
     final conflicts = <ScheduleConflict>[];
-    for (int i = 0; i < entries.length; i++) {
-      for (int j = i + 1; j < entries.length; j++) {
-        final a = entries[i];
-        final b = entries[j];
+    for (int i = 0; i < active.length; i++) {
+      for (int j = i + 1; j < active.length; j++) {
+        final a = active[i];
+        final b = active[j];
         if (a.dayOfWeek != b.dayOfWeek) continue;
         if (a.specificDate != null && b.specificDate != null) {
           final ad = a.specificDate!.toLocal();
@@ -182,13 +213,23 @@ class FreeTimePlanner {
   static List<FreeSlot> findSlots({
     required int dayOfWeek,
     required List<ScheduleEntryModel> schedule,
+    DateTime? targetDate,
     int wakeMinutes = 7 * 60,
     int sleepMinutes = 22 * 60,
     int minSlotMinutes = 30,
   }) {
     final dayBlocks =
         schedule
-            .where((e) => e.dayOfWeek == dayOfWeek)
+            .where((e) {
+              if (e.specificDate != null) {
+                if (targetDate == null) return false;
+                final ed = e.specificDate!.toLocal();
+                return ed.year == targetDate.year &&
+                    ed.month == targetDate.month &&
+                    ed.day == targetDate.day;
+              }
+              return e.dayOfWeek == dayOfWeek;
+            })
             .map(
               (e) => (
                 start: e.startMinutes.clamp(wakeMinutes, sleepMinutes),
@@ -239,22 +280,25 @@ class SmartRescheduleEngine {
     final start = (fromDate ?? DateTime.now()).add(const Duration(days: 1));
     final proposals = <DateTime>[];
     for (int offset = 0; offset < 14 && proposals.length < count; offset++) {
+      final dueLocal = task.dueDate?.toLocal();
       final candidate = DateTime(
         start.year,
         start.month,
         start.day + offset,
-        task.dueDate?.hour ?? 17,
-        task.dueDate?.minute ?? 0,
+        dueLocal?.hour ?? 17,
+        dueLocal?.minute ?? 0,
       );
       final dayTaskCount = existingTasks.where((t) {
         if (t.id == task.id || t.dueDate == null) return false;
         if (t.status == TaskStatus.completed ||
+            t.status == TaskStatus.archived ||
             t.status == TaskStatus.trashed) {
           return false;
         }
-        return t.dueDate!.year == candidate.year &&
-            t.dueDate!.month == candidate.month &&
-            t.dueDate!.day == candidate.day;
+        final d = t.dueDate!.toLocal();
+        return d.year == candidate.year &&
+            d.month == candidate.month &&
+            d.day == candidate.day;
       }).length;
       if (dayTaskCount <= 2) {
         proposals.add(candidate);
@@ -308,7 +352,7 @@ class Sm2FlashcardEngine {
       intervalDays: interval,
       easeFactor: double.parse(ease.toStringAsFixed(2)),
       repetitions: reps,
-      nextReviewAt: timestamp.add(Duration(days: interval)),
+      nextReviewAt: q < 3 ? timestamp : timestamp.add(Duration(days: interval)),
     );
   }
 }

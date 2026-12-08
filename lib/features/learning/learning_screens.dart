@@ -73,10 +73,34 @@ class _LearningLibraryScreenState extends ConsumerState<LearningLibraryScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(dataEpochProvider, (_, _) => _loadReviewers());
     final notes = ref.watch(quickNotesProvider);
     final cards = ref.watch(flashcardsProvider);
     final schedules = ref.watch(schedulesProvider);
-    final exams = schedules.where((s) => s.kind == 'exam').toList();
+    final now = DateTime.now();
+    final todayStart = DateTime(now.year, now.month, now.day);
+    final nowMin = now.hour * 60 + now.minute;
+    final exams = schedules.where((s) {
+      if (s.kind != 'exam' && s.kind != 'quiz') return false;
+      if (s.specificDate != null) {
+        final sd = s.specificDate!.toLocal();
+        final sdDay = DateTime(sd.year, sd.month, sd.day);
+        if (sdDay.isBefore(todayStart)) return false;
+        if (sdDay.year == todayStart.year &&
+            sdDay.month == todayStart.month &&
+            sdDay.day == todayStart.day &&
+            s.endMinutes <= nowMin) {
+          return false;
+        }
+      }
+      return true;
+    }).toList()
+      ..sort((a, b) {
+        if (a.specificDate != null && b.specificDate != null) {
+          return a.specificDate!.compareTo(b.specificDate!);
+        }
+        return a.specificDate != null ? -1 : (b.specificDate != null ? 1 : 0);
+      });
 
     return Scaffold(
       appBar: AppBar(title: const Text('ExamReady & Learning Library')),
@@ -242,7 +266,7 @@ class _LearningLibraryScreenState extends ConsumerState<LearningLibraryScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'ExamReady Coverage & Plan (${exams.length} scheduled exams)',
+                  'ExamReady Coverage & Plan (${exams.length} upcoming)',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 8),
@@ -251,7 +275,7 @@ class _LearningLibraryScreenState extends ConsumerState<LearningLibraryScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'Add exam blocks in SmartCalendar (type: Exam) to build daily review plans.',
+                        'Add exam or quiz blocks in SmartCalendar to build daily review plans.',
                       ),
                       const SizedBox(height: 8),
                       OutlinedButton.icon(
@@ -266,14 +290,20 @@ class _LearningLibraryScreenState extends ConsumerState<LearningLibraryScreen> {
                     ListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
-                      leading: const Icon(
-                        Icons.quiz_rounded,
-                        color: AppColors.amber,
+                      leading: Icon(
+                        ex.kind == 'quiz'
+                            ? Icons.quiz_rounded
+                            : Icons.fact_check_rounded,
+                        color: ex.kind == 'quiz'
+                            ? AppColors.amber
+                            : AppColors.coral,
                       ),
-                      title: Text(ex.title),
-                      subtitle: const Text(
-                        'Coverage review: 30m flashcards + 15m practice quiz',
+                      title: Text('${ex.kind.toUpperCase()}: ${ex.title}'),
+                      subtitle: Text(
+                        '${ex.specificDate != null ? '${AppStrings.formatDate(ex.specificDate!)} · ' : ''}Coverage review: 30m flashcards + 15m practice quiz',
                       ),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => context.push('/academic/schedule'),
                     ),
               ],
             ),
@@ -316,6 +346,10 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
     if (saved != null) {
       _savedId = saved['id'] as String?;
       _titleCtrl.text = (saved['title'] as String?) ?? '';
+      final savedSource = (saved['sourceText'] as String?) ?? '';
+      if (savedSource.isNotEmpty) {
+        _sourceCtrl.text = savedSource;
+      }
       _difficulty = (saved['difficulty'] as String?) ?? 'medium';
       _language = (saved['language'] as String?) ?? 'en';
       final pts = (saved['points'] as List?) ?? const [];
@@ -442,6 +476,7 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
       }
 
       setState(() {
+        _savedId = null;
         _sourceCtrl.text = result.text;
         if (_titleCtrl.text.trim().isEmpty) {
           _titleCtrl.text = DocumentTextExtractor.suggestedTitleFromFileName(
@@ -520,6 +555,33 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
     if (userNorm.isEmpty || expNorm.isEmpty) return false;
     if (userNorm == expNorm) return true;
 
+    final options =
+        (q['options'] as List?)
+            ?.map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList() ??
+        const <String>[];
+    if (options.isNotEmpty) {
+      final letterMatch = RegExp(r'^([a-z])[\).]?$').firstMatch(expNorm);
+      if (letterMatch != null) {
+        final idx = letterMatch.group(1)!.codeUnitAt(0) - 97;
+        if (idx >= 0 &&
+            idx < options.length &&
+            userNorm == _normalizeAnswer(options[idx])) {
+          return true;
+        }
+      }
+      final userLetterMatch = RegExp(r'^([a-z])[\).]?$').firstMatch(userNorm);
+      if (userLetterMatch != null) {
+        final idx = userLetterMatch.group(1)!.codeUnitAt(0) - 97;
+        if (idx >= 0 &&
+            idx < options.length &&
+            expNorm == _normalizeAnswer(options[idx])) {
+          return true;
+        }
+      }
+    }
+
     final typeStr = (q['type'] ?? '').toString().toLowerCase();
     if (typeStr.contains('enum')) {
       final expectedParts = expectedRaw
@@ -565,7 +627,12 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
       _examSubmitted = true;
       for (int i = 0; i < _questions.length; i++) {
         final q = _questions[i];
-        final opts = (q['options'] as List?)?.cast<String>() ?? const [];
+        final opts =
+            (q['options'] as List?)
+                ?.map((e) => e.toString())
+                .where((e) => e.trim().isNotEmpty)
+                .toList() ??
+            const <String>[];
         final userAns = opts.isNotEmpty
             ? (_selectedChoice[i] ?? '')
             : _controllerFor(i).text;
@@ -656,6 +723,25 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
             for (int i = 0; i < _questions.length; i++) ...[
               pw.SizedBox(height: 6),
               pw.Text('${i + 1}. ${_questions[i]['prompt'] ?? ''}'),
+              if ((_questions[i]['codeSnippet'] ?? '')
+                  .toString()
+                  .trim()
+                  .isNotEmpty)
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(vertical: 4),
+                  child: pw.Text(
+                    (_questions[i]['codeSnippet'] ?? '').toString(),
+                    style: pw.TextStyle(font: pw.Font.courier(), fontSize: 9.5),
+                  ),
+                ),
+              for (
+                int oi = 0;
+                oi < ((_questions[i]['options'] as List?) ?? const []).length;
+                oi++
+              )
+                pw.Text(
+                  '   ${String.fromCharCode(65 + oi)}) ${((_questions[i]['options'] as List?) ?? const [])[oi]}',
+                ),
               pw.Text('Answer: ${_questions[i]['answer'] ?? ''}'),
             ],
           ],
@@ -741,6 +827,7 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
               questionTypes: typesList,
               outputMode: b == 0 ? _outputMode : 'quiz_only',
               codeLanguage: _codeLanguage,
+              batchOffset: b,
             ),
             mode: prefs.aiMode,
             isOnline: isOnline,
@@ -808,25 +895,37 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
     final deck = _titleCtrl.text.trim().isEmpty
         ? 'Reviewer Deck'
         : _titleCtrl.text.trim();
+    final existingFronts = {
+      for (final c in ref.read(flashcardsProvider))
+        if (c.deckTitle == deck) c.front.trim().toLowerCase(),
+    };
     final now = DateTime.now().toUtc();
+    int added = 0;
     for (final fc in _flashcards) {
+      final front = (fc['front'] ?? '').trim();
+      final back = (fc['back'] ?? '').trim();
+      if (front.isEmpty || back.isEmpty) continue;
+      if (!existingFronts.add(front.toLowerCase())) continue;
       await ref
           .read(flashcardsProvider.notifier)
           .upsert(
             FlashcardModel(
               id: _uuid.v4(),
               deckTitle: deck,
-              front: fc['front'] ?? '',
-              back: fc['back'] ?? '',
+              front: front,
+              back: back,
               nextReviewAt: now,
             ),
           );
+      added++;
     }
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Added ${_flashcards.length} flashcard(s) to MemoryBoost!',
+            added > 0
+                ? 'Added $added new flashcard(s) to MemoryBoost!'
+                : 'All flashcards from this reviewer are already in "$deck".',
           ),
         ),
       );
@@ -834,17 +933,22 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
   }
 
   Future<void> _saveReviewer() async {
-    if (_summaryPoints.isEmpty && _questions.isEmpty) return;
+    if (_summaryPoints.isEmpty && _questions.isEmpty && _allQuestions.isEmpty) {
+      return;
+    }
     final id = _savedId ?? _uuid.v4();
     _savedId = id;
+    final questionsToSave =
+        _allQuestions.isNotEmpty ? _allQuestions : _questions;
     await ref.read(appDatabaseProvider).putRecord(StorageStores.reviewers, id, {
       'id': id,
       'title': _titleCtrl.text.trim().isEmpty
           ? 'Study Reviewer'
           : _titleCtrl.text.trim(),
       'points': _summaryPoints,
-      'questions': _questions,
+      'questions': questionsToSave,
       'flashcards': _flashcards,
+      'sourceText': _sourceCtrl.text,
       'difficulty': _difficulty,
       'language': _language,
       'createdAt': DateTime.now().toUtc().toIso8601String(),
@@ -1047,6 +1151,7 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                           onPressed: _generating
                               ? null
                               : () => setState(() {
+                                  _savedId = null;
                                   _sourceCtrl.clear();
                                   _importedFileLabel = null;
                                   _setupExpanded = true;
@@ -1626,9 +1731,7 @@ class _ReviewerMakerScreenState extends ConsumerState<ReviewerMakerScreen> {
                       text: options[o],
                       selected: selectedOpt == options[o],
                       graded: isGraded,
-                      isCorrectAnswer:
-                          _normalizeAnswer(options[o]) ==
-                          _normalizeAnswer(answer),
+                      isCorrectAnswer: _gradeAnswer(q, options[o]),
                       onTap: () {
                         setState(() {
                           _selectedChoice[index] = options[o];
@@ -1814,7 +1917,7 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
   bool _showBack = false;
   String _selectedDeck = 'All';
   bool _cramMode = false;
-  int _cramIndex = 0;
+  List<String> _cramQueueIds = [];
   String _search = '';
 
   Future<void> _addOrEditCard({FlashcardModel? existing}) async {
@@ -1946,10 +2049,17 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
     final due = cards.where((c) => !c.nextReviewAt.isAfter(now)).toList();
     final mastered = cards.where((c) => c.intervalDays >= 6).length;
 
+    final cramQueue = _cramMode
+        ? _cramQueueIds
+              .map((id) => cards.where((c) => c.id == id).firstOrNull)
+              .whereType<FlashcardModel>()
+              .toList()
+        : const <FlashcardModel>[];
+
     FlashcardModel? current;
-    if (_cramMode && cards.isNotEmpty) {
-      current = cards[_cramIndex % cards.length];
-    } else if (due.isNotEmpty) {
+    if (_cramMode && cramQueue.isNotEmpty) {
+      current = cramQueue.first;
+    } else if (!_cramMode && due.isNotEmpty) {
       current = due.first;
     }
 
@@ -2022,7 +2132,24 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
                 prefixIcon: Icon(Icons.search_rounded),
                 hintText: 'Search cards or decks...',
               ),
-              onChanged: (v) => setState(() => _search = v),
+              onChanged: (v) => setState(() {
+                _search = v;
+                _showBack = false;
+                if (_cramMode) {
+                  final nextQ = v.trim().toLowerCase();
+                  final filtered = nextQ.isEmpty
+                      ? deckFiltered
+                      : deckFiltered
+                            .where(
+                              (c) =>
+                                  c.front.toLowerCase().contains(nextQ) ||
+                                  c.back.toLowerCase().contains(nextQ) ||
+                                  c.deckTitle.toLowerCase().contains(nextQ),
+                            )
+                            .toList();
+                  _cramQueueIds = filtered.map((c) => c.id).toList();
+                }
+              }),
             ),
           ],
           const SizedBox(height: 12),
@@ -2036,7 +2163,10 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
                     selected: activeDeck == d,
                     onSelected: (_) => setState(() {
                       _selectedDeck = d;
-                      _cramIndex = 0;
+                      final nextDeckCards = d == 'All'
+                          ? allCards
+                          : allCards.where((c) => c.deckTitle == d).toList();
+                      _cramQueueIds = nextDeckCards.map((c) => c.id).toList();
                       _showBack = false;
                     }),
                   ),
@@ -2048,7 +2178,7 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
                   selected: _cramMode,
                   onSelected: (v) => setState(() {
                     _cramMode = v;
-                    _cramIndex = 0;
+                    _cramQueueIds = v ? cards.map((c) => c.id).toList() : [];
                     _showBack = false;
                   }),
                 ),
@@ -2058,10 +2188,28 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
           const SizedBox(height: 12),
           if (current == null)
             GlassCard(
-              child: Text(
-                cards.isEmpty
-                    ? 'No flashcards yet. Tap "Add Card" to start a deck.'
-                    : 'All ${cards.length} card(s) reviewed! Enable "Cram All" above to practice ahead.',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    cards.isEmpty
+                        ? 'No flashcards yet. Tap "Add Card" to start a deck.'
+                        : (_cramMode
+                              ? 'Cram session finished for all ${cards.length} card(s)! Zero SM-2 intervals were overwritten.'
+                              : 'All ${cards.length} card(s) reviewed! Enable "Cram All" above to practice ahead.'),
+                  ),
+                  if (_cramMode && cards.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    FilledButton.tonalIcon(
+                      onPressed: () => setState(() {
+                        _cramQueueIds = cards.map((c) => c.id).toList();
+                        _showBack = false;
+                      }),
+                      icon: const Icon(Icons.replay_rounded),
+                      label: const Text('Restart Cram Queue'),
+                    ),
+                  ],
+                ],
               ),
             )
           else
@@ -2076,7 +2224,7 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
                       Expanded(
                         child: Text(
                           _cramMode
-                              ? 'Deck: ${current.deckTitle} · Card ${(_cramIndex % cards.length) + 1}/${cards.length}'
+                              ? 'Deck: ${current.deckTitle} · ${cramQueue.length} remaining in cram'
                               : 'Deck: ${current.deckTitle} (${due.length} due)',
                           style: Theme.of(context).textTheme.labelMedium,
                         ),
@@ -2118,7 +2266,9 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
                   const SizedBox(height: 12),
                   Text(
                     _showBack
-                        ? 'Rate recall quality (SM-2):'
+                        ? (_cramMode
+                              ? 'Practice recall (SM-2 schedule unchanged):'
+                              : 'Rate recall quality (SM-2):')
                         : 'Tap card to reveal answer',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
@@ -2137,6 +2287,17 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
                           FilledButton.tonalIcon(
                             icon: Icon(q.$3, size: 16),
                             onPressed: () async {
+                              if (_cramMode) {
+                                final id = current!.id;
+                                setState(() {
+                                  _showBack = false;
+                                  _cramQueueIds.remove(id);
+                                  if (q.$1 == 0) {
+                                    _cramQueueIds.add(id);
+                                  }
+                                });
+                                return;
+                              }
                               final next = Sm2FlashcardEngine.review(
                                 current!,
                                 q.$1,
@@ -2144,23 +2305,19 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
                               await ref
                                   .read(flashcardsProvider.notifier)
                                   .upsert(next);
-                              setState(() {
-                                _showBack = false;
-                                if (_cramMode && cards.isNotEmpty) {
-                                  _cramIndex = (_cramIndex + 1) % cards.length;
-                                }
-                              });
+                              setState(() => _showBack = false);
                             },
                             label: Text(q.$2),
                           ),
-                        if (_cramMode && cards.length > 1)
+                        if (_cramMode && cramQueue.length > 1)
                           OutlinedButton.icon(
                             onPressed: () => setState(() {
                               _showBack = false;
-                              _cramIndex = (_cramIndex + 1) % cards.length;
+                              final first = _cramQueueIds.removeAt(0);
+                              _cramQueueIds.add(first);
                             }),
                             icon: const Icon(Icons.skip_next_rounded),
-                            label: const Text('Next Card'),
+                            label: const Text('Skip to End'),
                           ),
                       ],
                     ),
@@ -2205,6 +2362,12 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
                             await ref
                                 .read(flashcardsProvider.notifier)
                                 .remove(c.id);
+                            if (mounted) {
+                              setState(() {
+                                _showBack = false;
+                                _cramQueueIds.remove(c.id);
+                              });
+                            }
                           }
                         },
                       ),
@@ -2344,6 +2507,20 @@ class _GradesScreenState extends ConsumerState<GradesScreen> {
                   );
                   return;
                 }
+                final rawScore = scoreCtrl.text.trim();
+                if (rawScore.isNotEmpty) {
+                  final s = double.tryParse(rawScore);
+                  if (s == null || s < 0 || s > 100) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Score must be between 0 and 100 (or leave blank if pending).',
+                        ),
+                      ),
+                    );
+                    return;
+                  }
+                }
                 Navigator.of(ctx).pop(true);
               },
               label: const Text('Save'),
@@ -2354,16 +2531,19 @@ class _GradesScreenState extends ConsumerState<GradesScreen> {
     );
 
     if (ok == true && mounted) {
-      final score = double.tryParse(scoreCtrl.text.trim());
+      final sanitizedSubjectId =
+          subjects.any((s) => s.id == subjectId) ? subjectId : 'default';
+      final rawScore = scoreCtrl.text.trim();
+      final score = rawScore.isEmpty ? null : double.tryParse(rawScore);
       await ref
           .read(gradesProvider.notifier)
           .upsert(
             GradeComponentModel(
               id: existing?.id ?? _uuid.v4(),
-              subjectId: subjectId,
+              subjectId: sanitizedSubjectId,
               name: nameCtrl.text.trim(),
               weightPercent: double.parse(weightCtrl.text.trim()),
-              scorePercent: score?.clamp(0, 100),
+              scorePercent: score,
             ),
           );
     }
@@ -2373,14 +2553,47 @@ class _GradesScreenState extends ConsumerState<GradesScreen> {
   Widget build(BuildContext context) {
     final subjects = ref.watch(subjectsProvider);
     final allItems = ref.watch(gradesProvider);
-    final items = _selectedSubjectId == 'all'
+    final validSubjectIds = {'all', 'default', for (final s in subjects) s.id};
+    final effectiveSelected =
+        validSubjectIds.contains(_selectedSubjectId) ? _selectedSubjectId : 'all';
+
+    String normalizedSubId(GradeComponentModel g) =>
+        (g.subjectId == 'default' || subjects.any((s) => s.id == g.subjectId))
+        ? g.subjectId
+        : 'default';
+
+    String subjectLabel(String sid) => sid == 'default'
+        ? 'General'
+        : (subjects.where((s) => s.id == sid).firstOrNull?.title ?? 'General');
+
+    final isAllSubjectsView = effectiveSelected == 'all';
+    final Map<String, List<GradeComponentModel>> groupedBySubject = {};
+    for (final g in allItems) {
+      final sid = normalizedSubId(g);
+      groupedBySubject.putIfAbsent(sid, () => []).add(g);
+    }
+
+    final items = isAllSubjectsView
         ? allItems
-        : allItems.where((g) => g.subjectId == _selectedSubjectId).toList();
+        : allItems.where((g) => normalizedSubId(g) == effectiveSelected).toList();
     final summary = GradeCalculator.compute(items);
-    final required = GradeCalculator.requiredRemainingScore(
-      items: items,
-      targetFinalPercent: _targetFinal,
-    );
+    final required = isAllSubjectsView
+        ? null
+        : GradeCalculator.requiredRemainingScore(
+            items: items,
+            targetFinalPercent: _targetFinal,
+          );
+    final subjectSummaries = {
+      for (final entry in groupedBySubject.entries)
+        entry.key: GradeCalculator.compute(entry.value),
+    };
+    final gradedSubjectAvgs = subjectSummaries.values
+        .map((s) => s.currentAveragePercent)
+        .whereType<double>()
+        .toList();
+    final overallMultiAvg = gradedSubjectAvgs.isEmpty
+        ? null
+        : gradedSubjectAvgs.reduce((a, b) => a + b) / gradedSubjectAvgs.length;
 
     return Scaffold(
       appBar: AppBar(title: const Text('GradeTrack & Simulator')),
@@ -2405,9 +2618,13 @@ class _GradesScreenState extends ConsumerState<GradesScreen> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  summary.currentAveragePercent == null
-                      ? 'Configure Weights & Scores'
-                      : 'Graded Avg: ${summary.currentAveragePercent!.toStringAsFixed(2)}%',
+                  isAllSubjectsView
+                      ? (overallMultiAvg == null
+                            ? 'Configure Weights & Scores'
+                            : 'All-Subject Mean: ${overallMultiAvg.toStringAsFixed(2)}%')
+                      : (summary.currentAveragePercent == null
+                            ? 'Configure Weights & Scores'
+                            : 'Graded Avg: ${summary.currentAveragePercent!.toStringAsFixed(2)}%'),
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 12),
@@ -2415,22 +2632,29 @@ class _GradesScreenState extends ConsumerState<GradesScreen> {
                   children: [
                     Expanded(
                       child: FuturisticStatBox(
-                        label: 'Weight Set',
-                        value:
-                            '${summary.totalWeightPercent.toStringAsFixed(0)}%',
+                        label: isAllSubjectsView ? 'Subjects' : 'Weight Set',
+                        value: isAllSubjectsView
+                            ? '${groupedBySubject.length}'
+                            : '${summary.totalWeightPercent.toStringAsFixed(0)}%',
                         icon: Icons.pie_chart_rounded,
-                        accent: summary.isWeightValid
-                            ? AppColors.emerald
-                            : AppColors.amber,
+                        accent: isAllSubjectsView
+                            ? AppColors.violet
+                            : (summary.isWeightValid
+                                  ? AppColors.emerald
+                                  : AppColors.amber),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: FuturisticStatBox(
                         label: 'Current Avg',
-                        value: summary.currentAveragePercent == null
-                            ? '--'
-                            : '${summary.currentAveragePercent!.toStringAsFixed(1)}%',
+                        value: isAllSubjectsView
+                            ? (overallMultiAvg == null
+                                  ? '--'
+                                  : '${overallMultiAvg.toStringAsFixed(1)}%')
+                            : (summary.currentAveragePercent == null
+                                  ? '--'
+                                  : '${summary.currentAveragePercent!.toStringAsFixed(1)}%'),
                         icon: Icons.trending_up_rounded,
                         accent: AppColors.cyan,
                       ),
@@ -2439,26 +2663,30 @@ class _GradesScreenState extends ConsumerState<GradesScreen> {
                     Expanded(
                       child: FuturisticStatBox(
                         label: 'Needed',
-                        value: required == null
-                            ? 'Done'
-                            : '${required.toStringAsFixed(1)}%',
+                        value: isAllSubjectsView
+                            ? 'Per Subj'
+                            : (required == null
+                                  ? 'Done'
+                                  : '${required.toStringAsFixed(1)}%'),
                         icon: Icons.flag_rounded,
                         accent: AppColors.violet,
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(999),
-                  child: LinearProgressIndicator(
-                    minHeight: 7,
-                    value: (summary.totalWeightPercent / 100).clamp(0.0, 1.0),
-                    color: summary.isWeightValid
-                        ? AppColors.emerald
-                        : AppColors.amber,
+                if (!isAllSubjectsView) ...[
+                  const SizedBox(height: 12),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(999),
+                    child: LinearProgressIndicator(
+                      minHeight: 7,
+                      value: (summary.totalWeightPercent / 100).clamp(0.0, 1.0),
+                      color: summary.isWeightValid
+                          ? AppColors.emerald
+                          : AppColors.amber,
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
@@ -2470,14 +2698,14 @@ class _GradesScreenState extends ConsumerState<GradesScreen> {
                 children: [
                   ChoiceChip(
                     label: const Text('All Subjects'),
-                    selected: _selectedSubjectId == 'all',
+                    selected: effectiveSelected == 'all',
                     onSelected: (_) =>
                         setState(() => _selectedSubjectId = 'all'),
                   ),
                   const SizedBox(width: 6),
                   ChoiceChip(
                     label: const Text('General'),
-                    selected: _selectedSubjectId == 'default',
+                    selected: effectiveSelected == 'default',
                     onSelected: (_) =>
                         setState(() => _selectedSubjectId = 'default'),
                   ),
@@ -2485,7 +2713,7 @@ class _GradesScreenState extends ConsumerState<GradesScreen> {
                     const SizedBox(width: 6),
                     ChoiceChip(
                       label: Text(s.title),
-                      selected: _selectedSubjectId == s.id,
+                      selected: effectiveSelected == s.id,
                       onSelected: (_) =>
                           setState(() => _selectedSubjectId = s.id),
                     ),
@@ -2495,6 +2723,58 @@ class _GradesScreenState extends ConsumerState<GradesScreen> {
             ),
           ],
           const SizedBox(height: 12),
+          if (isAllSubjectsView) ...[
+            for (final entry in groupedBySubject.entries) ...[
+              Builder(
+                builder: (context) {
+                  final subSummary = subjectSummaries[entry.key]!;
+                  final subReq = GradeCalculator.requiredRemainingScore(
+                    items: entry.value,
+                    targetFinalPercent: _targetFinal,
+                  );
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: GlassCard(
+                      borderColor: subSummary.isWeightValid
+                          ? AppColors.emerald
+                          : AppColors.amber,
+                      onTap: () =>
+                          setState(() => _selectedSubjectId = entry.key),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  subjectLabel(entry.key),
+                                  style: Theme.of(context).textTheme.titleMedium,
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () => setState(
+                                  () => _selectedSubjectId = entry.key,
+                                ),
+                                child: const Text('Simulate'),
+                              ),
+                            ],
+                          ),
+                          Text(
+                            'Weight: ${subSummary.totalWeightPercent.toStringAsFixed(1)}% ${subSummary.isWeightValid ? "(Valid 100%)" : "(Target 100%)"} · Avg: ${subSummary.currentAveragePercent != null ? "${subSummary.currentAveragePercent!.toStringAsFixed(2)}%" : "Pending"}',
+                          ),
+                          if (subReq != null)
+                            Text(
+                              'To reach ${_targetFinal.toStringAsFixed(0)}%: ${subReq.toStringAsFixed(1)}% needed on remaining work.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ] else
           GlassCard(
             borderColor: summary.isWeightValid
                 ? AppColors.emerald
@@ -2503,7 +2783,7 @@ class _GradesScreenState extends ConsumerState<GradesScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Unofficial Grade Summary',
+                  'Unofficial Grade Summary (${subjectLabel(effectiveSelected)})',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 6),

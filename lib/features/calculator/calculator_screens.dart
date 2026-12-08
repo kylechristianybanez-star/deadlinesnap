@@ -80,6 +80,7 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
       return;
     }
     SavingsGoalModel selected = goals.first;
+    String wallet = 'Cash';
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -92,6 +93,7 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
           ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text('Amount: ${AppStrings.formatPhpFromCentavos(centavos)}'),
               const SizedBox(height: 10),
@@ -106,6 +108,20 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
                   final found = goals.where((g) => g.id == id).firstOrNull;
                   if (found != null) setS(() => selected = found);
                 },
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final w in const ['Cash', 'GCash', 'Maya', 'Bank'])
+                    ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(w),
+                      selected: wallet == w,
+                      onSelected: (_) => setS(() => wallet = w),
+                    ),
+                ],
               ),
             ],
           ),
@@ -128,7 +144,10 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
           .read(savingsGoalsProvider.notifier)
           .upsert(
             selected.copyWith(
-              savedCentavos: selected.savedCentavos + centavos,
+              savedCentavos: (selected.savedCentavos + centavos).clamp(
+                0,
+                Money.maxCentavos,
+              ),
               updatedAt: now,
             ),
           );
@@ -141,7 +160,7 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
               type: TransactionType.savingsTransferIn,
               amountCentavos: centavos,
               category: 'Savings',
-              paymentMethod: 'Allocation',
+              paymentMethod: wallet,
               occurredAt: now,
               savingsGoalId: selected.id,
               createdAt: now,
@@ -152,7 +171,7 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Added ${AppStrings.formatPhpFromCentavos(centavos)} to ${selected.name}.',
+              'Added ${AppStrings.formatPhpFromCentavos(centavos)} from $wallet to ${selected.name}.',
             ),
           ),
         );
@@ -161,7 +180,10 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
   }
 
   Future<void> _splitAndSave() async {
-    final items = SafeCalculatorEngine.splitAdditiveCentavos(_exprCtrl.text);
+    final items = SafeCalculatorEngine.splitAdditiveCentavos(
+      _exprCtrl.text,
+      degrees: _degrees,
+    );
     if (items == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -222,14 +244,21 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(dataEpochProvider, (_, _) => _loadHistory());
     final prefs = ref.watch(preferencesProvider);
     final animate = !prefs.performanceMode;
     final live = SafeCalculatorEngine.evaluate(
       _exprCtrl.text,
       degrees: _degrees,
     );
-    final int? centavos = live.isOk && live.value! > 0
-        ? (live.value! * 100).round().clamp(1, Money.maxCentavos)
+    final int? rawCentavos = live.isOk && live.value! > 0
+        ? (live.value! * 100).round()
+        : null;
+    final int? centavos =
+        (rawCentavos != null &&
+            rawCentavos >= 1 &&
+            rawCentavos <= Money.maxCentavos)
+        ? rawCentavos
         : null;
     final displayResult = live.isOk
         ? '= ${_formatCalcValue(live.value!)}'
@@ -1165,7 +1194,8 @@ class _ExpenseSplitScreenState extends ConsumerState<ExpenseSplitScreen> {
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: Text(
-                      'Verified Sum: ${AppStrings.formatPhpFromCentavos(shares.fold(0, (a, b) => a + b))}',
+                      'Verified Sum: ${AppStrings.formatPhpFromCentavos(shares.fold(0, (a, b) => a + b))}'
+                      '${shares.first != shares.last ? ' (+₱0.01 remainder on Person 1)' : ''}',
                       style: const TextStyle(color: AppColors.emerald),
                     ),
                   ),
@@ -1175,24 +1205,28 @@ class _ExpenseSplitScreenState extends ConsumerState<ExpenseSplitScreen> {
                     runSpacing: 8,
                     children: [
                       OutlinedButton.icon(
-                        onPressed: () {
-                          final summary = [
-                            'Expense Split (${m?.format() ?? _totalCtrl.text} / $_people people)',
-                            for (int i = 0; i < shares.length; i++)
-                              'Person ${i + 1}: ${AppStrings.formatPhpFromCentavos(shares[i])}',
-                          ].join('\n');
-                          Share.share(summary);
-                        },
+                        onPressed: m == null || m.centavos <= 0
+                            ? null
+                            : () {
+                                final summary = [
+                                  'Expense Split (${m.format()} / $_people people)',
+                                  for (int i = 0; i < shares.length; i++)
+                                    'Person ${i + 1}: ${AppStrings.formatPhpFromCentavos(shares[i])}',
+                                ].join('\n');
+                                Share.share(summary);
+                              },
                         icon: const Icon(Icons.share_rounded, size: 18),
                         label: const Text('Share Split'),
                       ),
                       FilledButton.icon(
-                        onPressed: () => showConfirmedTransactionDialog(
-                          context: context,
-                          ref: ref,
-                          initialCentavos: shares.first,
-                          initialTitle: 'Split bill share (1/$_people)',
-                        ),
+                        onPressed: (m == null || m.centavos <= 0 || shares.first <= 0)
+                            ? null
+                            : () => showConfirmedTransactionDialog(
+                                context: context,
+                                ref: ref,
+                                initialCentavos: shares.first,
+                                initialTitle: 'Split bill share (1/$_people)',
+                              ),
                         icon: const Icon(Icons.receipt_long_rounded, size: 18),
                         label: const Text('Log My Share'),
                       ),

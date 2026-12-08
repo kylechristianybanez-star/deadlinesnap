@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
@@ -24,6 +25,7 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
   int _simWeeklyPesos = 200;
   int _simTargetPesos = 5000;
   bool _reminderDismissed = false;
+  String _selectedWallet = 'Cash';
 
   Future<void> _openGoalEditor([SavingsGoalModel? existing]) async {
     final isEdit = existing != null;
@@ -165,6 +167,7 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
     required bool isDeposit,
   }) async {
     final amtCtrl = TextEditingController();
+    String wallet = _selectedWallet;
     String? errorMsg;
     final ok = await showDialog<bool>(
       context: context,
@@ -178,41 +181,62 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
             subtitle: 'Saved: ${AppStrings.formatPhpFromCentavos(goal.savedCentavos)}',
             accent: isDeposit ? AppColors.emerald : AppColors.amber,
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                controller: amtCtrl,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: amtCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Amount (PHP)',
+                    hintText: '0.00',
+                    prefixText: '₱ ',
+                  ),
                 ),
-                decoration: const InputDecoration(
-                  labelText: 'Amount (PHP)',
-                  hintText: '0.00',
-                  prefixText: '₱ ',
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final preset in const [50, 100, 250, 500, 1000])
+                      ActionChip(
+                        label: Text('₱$preset'),
+                        onPressed: () => setS(() => amtCtrl.text = '$preset'),
+                      ),
+                  ],
                 ),
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final preset in const [50, 100, 250, 500, 1000])
-                    ActionChip(
-                      label: Text('₱$preset'),
-                      onPressed: () => setS(() => amtCtrl.text = '$preset'),
-                    ),
-                ],
-              ),
-              if (errorMsg != null) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Text(
-                  errorMsg!,
-                  style: const TextStyle(color: AppColors.coral, fontSize: 12),
+                  isDeposit ? 'From Wallet' : 'Return to Wallet',
+                  style: Theme.of(ctx).textTheme.labelMedium,
                 ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final w in const ['Cash', 'GCash', 'Maya', 'Bank'])
+                      ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(w),
+                        selected: wallet == w,
+                        onSelected: (_) => setS(() => wallet = w),
+                      ),
+                  ],
+                ),
+                if (errorMsg != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    errorMsg!,
+                    style: const TextStyle(color: AppColors.coral, fontSize: 12),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         actions: [
           TextButton(
@@ -224,18 +248,10 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
               final m = Money.tryParse(amtCtrl.text);
               if (m == null || m.centavos <= 0) {
                 setS(() => errorMsg = 'Enter a positive amount.');
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Enter a positive amount.')),
-                );
                 return;
               }
               if (!isDeposit && m.centavos > goal.savedCentavos) {
                 setS(() => errorMsg = 'Withdrawal exceeds saved amount.');
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Withdrawal exceeds saved amount.'),
-                  ),
-                );
                 return;
               }
               Navigator.of(ctx).pop(true);
@@ -248,6 +264,9 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
     );
 
     if (ok == true && mounted) {
+      if (ref.read(preferencesProvider).hapticsEnabled) {
+        HapticFeedback.lightImpact();
+      }
       final m = Money.tryParse(amtCtrl.text)!;
       final now = DateTime.now().toUtc();
       final nextSaved = isDeposit
@@ -269,7 +288,7 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                   : TransactionType.savingsTransferOut,
               amountCentavos: m.centavos,
               category: 'Savings',
-              paymentMethod: 'Allocation',
+              paymentMethod: wallet,
               occurredAt: now,
               savingsGoalId: goal.id,
               createdAt: now,
@@ -280,6 +299,9 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
   }
 
   Future<void> _quickDeposit(SavingsGoalModel goal, int pesos) async {
+    if (ref.read(preferencesProvider).hapticsEnabled) {
+      HapticFeedback.lightImpact();
+    }
     final centavos = pesos * 100;
     final now = DateTime.now().toUtc();
     await ref
@@ -299,7 +321,7 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
             type: TransactionType.savingsTransferIn,
             amountCentavos: centavos,
             category: 'Savings',
-            paymentMethod: 'Allocation',
+            paymentMethod: _selectedWallet,
             occurredAt: now,
             savingsGoalId: goal.id,
             createdAt: now,
@@ -308,18 +330,31 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
         );
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Added ₱$pesos to ${goal.name}!')),
+        SnackBar(
+          content: Text(
+            'Added ₱$pesos from $_selectedWallet to ${goal.name}!',
+          ),
+        ),
       );
     }
   }
 
   Future<void> _deleteGoal(SavingsGoalModel goal) async {
+    final linked = ref
+        .read(transactionsProvider)
+        .where((t) => t.savingsGoalId == goal.id)
+        .toList();
     final confirm = await showConfirmDeleteDialog(
       context,
       title: 'Delete Savings Goal?',
-      message: 'Remove "${goal.name}" from your active goals?',
+      message: linked.isEmpty
+          ? 'Remove "${goal.name}" from your active goals?'
+          : 'Remove "${goal.name}" and return ${AppStrings.formatPhpFromCentavos(goal.savedCentavos)} to your Ledger/wallet balance?',
     );
     if (confirm && mounted) {
+      for (final tx in linked) {
+        await ref.read(transactionsProvider.notifier).remove(tx.id);
+      }
       await ref.read(savingsGoalsProvider.notifier).remove(goal.id);
     }
   }
@@ -443,6 +478,22 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
               ),
             ),
           ],
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Text('Source Wallet: '),
+              for (final w in const ['Cash', 'GCash', 'Maya', 'Bank'])
+                ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(w),
+                  selected: _selectedWallet == w,
+                  onSelected: (_) => setState(() => _selectedWallet = w),
+                ),
+            ],
+          ),
           const SizedBox(height: 12),
           if (goals.isEmpty)
             GlassCard(

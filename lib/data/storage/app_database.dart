@@ -60,6 +60,24 @@ class StorageStores {
     aiCache,
     notificationLogs,
   ];
+
+  static const Set<String> searchableStores = {
+    tasks,
+    subjects,
+    semesters,
+    schedules,
+    announcements,
+    notes,
+    flashcards,
+    reviewers,
+    grades,
+    transactions,
+    savingsGoals,
+    groups,
+    taskHistory,
+    recurringExpenses,
+    calcHistory,
+  };
 }
 
 class SearchHit {

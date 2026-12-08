@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -52,6 +53,9 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
     final customSubCtrl = TextEditingController();
     final subjects = ref.read(subjectsProvider);
     String? subjectId = existing?.subjectId;
+    if (subjectId != null && !subjects.any((s) => s.id == subjectId)) {
+      subjectId = null;
+    }
     DateTime? dueDate =
         existing?.dueDate ?? DateTime.now().add(const Duration(days: 2));
     int importance = existing?.importanceWeight ?? 3;
@@ -458,7 +462,10 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
       importanceWeight: importance,
       estimatedMinutes: estMinutes,
       subtasks: subtasks,
-      recurrenceRule: recurrence == 'none' ? null : recurrence,
+      recurrenceRule:
+          (recurrence == 'none' || status == TaskStatus.completed)
+              ? null
+              : recurrence,
       manualPriorityOverride: override,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -507,12 +514,14 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
       ),
     );
     if (chosen != null && mounted) {
+      final updated = task.copyWith(
+        dueDate: chosen,
+        updatedAt: DateTime.now().toUtc(),
+        version: task.version + 1,
+      );
+      final assessment = SmartPriorityEngine.evaluate(updated);
       await _saveWithHistory(
-        task.copyWith(
-          dueDate: chosen,
-          updatedAt: DateTime.now().toUtc(),
-          version: task.version + 1,
-        ),
+        updated.copyWith(priority: assessment.effectivePriority),
         'rescheduled',
       );
       if (mounted) {
@@ -526,36 +535,53 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
   }
 
   Future<void> _toggleComplete(TaskModel task) async {
+    if (ref.read(preferencesProvider).hapticsEnabled) {
+      HapticFeedback.lightImpact();
+    }
     final prev = task;
     final completing = task.status != TaskStatus.completed;
     final next = task.copyWith(
       status: completing ? TaskStatus.completed : TaskStatus.todo,
+      clearRecurrence: completing,
       updatedAt: DateTime.now().toUtc(),
       version: task.version + 1,
     );
     await _saveWithHistory(next, completing ? 'completed' : 'reopened');
 
     // Generate next recurring instance on completion if configured
+    String? spawnedId;
     if (completing && task.recurrenceRule != null && task.dueDate != null) {
-      final delta = switch (task.recurrenceRule) {
-        'daily' => const Duration(days: 1),
-        'weekly' => const Duration(days: 7),
-        'monthly' => const Duration(days: 30),
-        _ => Duration.zero,
+      final DateTime? nextDue = switch (task.recurrenceRule) {
+        'daily' => task.dueDate!.add(const Duration(days: 1)),
+        'weekly' => task.dueDate!.add(const Duration(days: 7)),
+        'monthly' => () {
+            final dl = task.dueDate!.toLocal();
+            return DateTime(dl.year, dl.month + 1, dl.day, dl.hour, dl.minute);
+          }(),
+        _ => null,
       };
-      if (delta > Duration.zero) {
-        final nextTask = TaskModel(
+      if (nextDue != null) {
+        final now = DateTime.now().toUtc();
+        final draftNext = TaskModel(
           id: _uuid.v4(),
           title: task.title,
           notes: task.notes,
           subjectId: task.subjectId,
-          dueDate: task.dueDate!.add(delta),
+          dueDate: nextDue,
+          manualPriorityOverride: task.manualPriorityOverride,
           importanceWeight: task.importanceWeight,
           estimatedMinutes: task.estimatedMinutes,
+          subtasks: task.subtasks
+              .map((s) => s.copyWith(done: false))
+              .toList(),
           recurrenceRule: task.recurrenceRule,
-          createdAt: DateTime.now().toUtc(),
-          updatedAt: DateTime.now().toUtc(),
+          createdAt: now,
+          updatedAt: now,
         );
+        final nextTask = draftNext.copyWith(
+          priority: SmartPriorityEngine.evaluate(draftNext).effectivePriority,
+        );
+        spawnedId = nextTask.id;
         await _saveWithHistory(nextTask, 'recurring_spawned');
       }
     }
@@ -566,7 +592,12 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
           content: Text(completing ? 'Task completed' : 'Task reopened'),
           action: SnackBarAction(
             label: 'Undo',
-            onPressed: () => _saveWithHistory(prev, 'undo'),
+            onPressed: () async {
+              await _saveWithHistory(prev, 'undo');
+              if (spawnedId != null) {
+                await ref.read(tasksProvider.notifier).remove(spawnedId);
+              }
+            },
           ),
         ),
       );
@@ -829,6 +860,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                                                 status: TaskStatus.archived,
                                                 updatedAt:
                                                     DateTime.now().toUtc(),
+                                                version: task.version + 1,
                                               ),
                                               'archived',
                                             );
@@ -866,6 +898,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                                               status: TaskStatus.todo,
                                               updatedAt:
                                                   DateTime.now().toUtc(),
+                                              version: task.version + 1,
                                             ),
                                             'restored',
                                           ),
@@ -884,6 +917,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                                                 status: TaskStatus.trashed,
                                                 updatedAt:
                                                     DateTime.now().toUtc(),
+                                                version: task.version + 1,
                                               ),
                                               'trashed',
                                             );

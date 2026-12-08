@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -455,8 +457,25 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
     if (mounted) setState(() => _logs = rows);
   }
 
+  Future<void> _logTestReminder() async {
+    final now = DateTime.now().toUtc();
+    final id = 'log_${now.microsecondsSinceEpoch}';
+    await ref.read(appDatabaseProvider).putRecord(
+      StorageStores.notificationLogs,
+      id,
+      {
+        'id': id,
+        'title':
+            'Reminder check · Quiet hours ${ref.read(preferencesProvider).quietHoursStart}:00–${ref.read(preferencesProvider).quietHoursEnd}:00',
+        'loggedAt': now.toIso8601String(),
+      },
+    );
+    await _loadLogs();
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen(dataEpochProvider, (_, _) => _loadLogs());
     final prefs = ref.watch(preferencesProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('Reminders & Quiet Hours')),
@@ -536,9 +555,23 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Reminder History (${_logs.length})',
-                  style: Theme.of(context).textTheme.titleMedium,
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Reminder History (${_logs.length})',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: _logTestReminder,
+                      icon: const Icon(
+                        Icons.notifications_active_rounded,
+                        size: 16,
+                      ),
+                      label: const Text('Log Check'),
+                    ),
+                  ],
                 ),
                 if (_logs.isEmpty)
                   const Padding(
@@ -595,7 +628,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     );
     if (picked == null || picked.files.single.bytes == null) return;
     try {
-      final raw = String.fromCharCodes(picked.files.single.bytes!);
+      final raw = utf8.decode(picked.files.single.bytes!);
       final preview = SyncAndBackupService.parseAndValidateBackup(
         raw,
         passphrase: _passCtrl.text,
@@ -654,7 +687,10 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       ref.read(quickNotesProvider.notifier).load(),
       ref.read(flashcardsProvider.notifier).load(),
       ref.read(gradesProvider.notifier).load(),
+      ref.read(budgetProvider.notifier).load(),
     ]);
+    ref.read(dataEpochProvider.notifier).state++;
+    ref.read(pinStateProvider.notifier).state++;
     if (mounted) {
       setState(() {
         _preview = null;
@@ -791,6 +827,7 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(dataEpochProvider, (_, _) => _refresh());
     final prefs = ref.watch(preferencesProvider);
     final h = _health;
 

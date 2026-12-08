@@ -219,23 +219,31 @@ class IndexedDbStorageEngine implements AppDatabase {
       throw const FormatException('Invalid backup: missing collections map.');
     }
     for (final store in StorageStores.allStores) {
+      if (_requireDb.objectStoreNames.contains(store)) {
+        await clearStore(store);
+      }
       final items = collections[store];
       if (items == null) continue;
       if (items is! List) {
         throw FormatException('Invalid backup collection: $store');
       }
-      await clearStore(store);
+      final isSearchable = StorageStores.searchableStores.contains(store);
       for (final item in items) {
         if (item is! Map) {
           throw FormatException('Invalid record in $store');
         }
         final map = Map<String, dynamic>.from(item);
-        final id = (map['id'] ?? 'singleton').toString();
+        final fallbackId = store == StorageStores.preferences
+            ? 'user_preferences'
+            : 'singleton';
+        final id = (map['id'] ?? fallbackId).toString();
         await putRecord(
           store,
           id,
           map,
-          searchText: map.values.whereType<String>().join(' '),
+          searchText: isSearchable
+              ? map.values.whereType<String>().join(' ')
+              : null,
         );
       }
     }

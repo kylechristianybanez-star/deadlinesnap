@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,6 +12,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/widgets/glass_card.dart';
 import '../../data/repositories/app_repositories.dart';
 import '../../data/storage/app_database.dart';
+import '../../domain/academic/academic_engines.dart';
 import '../../domain/models/app_models.dart';
 
 const _uuid = Uuid();
@@ -26,11 +29,14 @@ class DeadlineRadarScreen extends ConsumerWidget {
 
     final counts = List<int>.filled(7, 0);
     for (final t in tasks) {
-      if (t.status == TaskStatus.completed || t.status == TaskStatus.trashed) {
+      if (t.status == TaskStatus.completed ||
+          t.status == TaskStatus.archived ||
+          t.status == TaskStatus.trashed) {
         continue;
       }
       if (t.dueDate == null) continue;
-      final d = DateTime(t.dueDate!.year, t.dueDate!.month, t.dueDate!.day);
+      final localDue = t.dueDate!.toLocal();
+      final d = DateTime(localDue.year, localDue.month, localDue.day);
       final diff = d.difference(today).inDays;
       if (diff >= 0 && diff < 7) counts[diff]++;
     }
@@ -344,20 +350,47 @@ class _AnnouncementVaultScreenState
                                     color: AppColors.emerald,
                                   ),
                                   onPressed: () async {
+                                    final exists = ref.read(tasksProvider).any(
+                                          (t) =>
+                                              t.sourceAnnouncementId == a.id &&
+                                              t.status != TaskStatus.trashed,
+                                        );
+                                    if (exists) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          const SnackBar(
+                                            content: Text(
+                                              'Task for this notice already exists.',
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                      return;
+                                    }
                                     final now = DateTime.now().toUtc();
                                     final due = a.detectedDates.isNotEmpty
                                         ? DateTime.tryParse(
                                             a.detectedDates.first,
                                           )
                                         : null;
-                                    final t = TaskModel(
+                                    final draft = TaskModel(
                                       id: _uuid.v4(),
                                       title: a.title,
                                       notes: a.rawText,
                                       dueDate: due,
+                                      subtasks: [
+                                        for (final r in a.detectedRequirements)
+                                          SubtaskItem(id: _uuid.v4(), title: r),
+                                      ],
                                       sourceAnnouncementId: a.id,
                                       createdAt: now,
                                       updatedAt: now,
+                                    );
+                                    final t = draft.copyWith(
+                                      priority: SmartPriorityEngine.evaluate(
+                                        draft,
+                                      ).effectivePriority,
                                     );
                                     await ref
                                         .read(tasksProvider.notifier)
@@ -458,7 +491,8 @@ class TimeMachineScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final entries = ref.watch(taskHistoryProvider);
+    final entries = [...ref.watch(taskHistoryProvider)]
+      ..sort((a, b) => b.recordedAt.compareTo(a.recordedAt));
 
     return Scaffold(
       appBar: AppBar(
@@ -507,9 +541,20 @@ class TimeMachineScreen extends ConsumerWidget {
                     trailing: FilledButton.tonalIcon(
                       icon: const Icon(Icons.restore_rounded, size: 18),
                       onPressed: () async {
-                        final restored = snapshot.copyWith(
+                        final existingTask = ref
+                            .read(tasksProvider)
+                            .where((t) => t.id == snapshot.id)
+                            .firstOrNull;
+                        final nextVer =
+                            (existingTask?.version ?? snapshot.version) + 1;
+                        final draft = snapshot.copyWith(
                           updatedAt: DateTime.now().toUtc(),
-                          version: snapshot.version + 1,
+                          version: nextVer,
+                        );
+                        final restored = draft.copyWith(
+                          priority: SmartPriorityEngine.evaluate(
+                            draft,
+                          ).effectivePriority,
                         );
                         await ref.read(tasksProvider.notifier).upsert(restored);
                         await recordTaskHistory(
@@ -552,6 +597,13 @@ class _SubjectsScreenState extends ConsumerState<SubjectsScreen> {
       text: existing?.materials.join(', ') ?? '',
     );
     int colorHex = existing?.colorHex ?? AppColors.violet.toARGB32();
+    final semesters = ref.read(semestersProvider);
+    String? semesterId = existing?.semesterId;
+    if (semesters.isNotEmpty &&
+        semesterId != null &&
+        !semesters.any((sem) => sem.id == semesterId)) {
+      semesterId = null;
+    }
 
     final palette = [
       AppColors.violet,
@@ -633,6 +685,29 @@ class _SubjectsScreenState extends ConsumerState<SubjectsScreen> {
                       ),
                   ],
                 ),
+                if (semesters.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String?>(
+                    initialValue: semesterId,
+                    decoration: const InputDecoration(
+                      labelText: 'Semester / Term',
+                      prefixIcon: Icon(Icons.date_range_rounded),
+                    ),
+                    items: [
+                      const DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text('Unassigned'),
+                      ),
+                      ...semesters.map(
+                        (sem) => DropdownMenuItem<String?>(
+                          value: sem.id,
+                          child: Text(sem.name),
+                        ),
+                      ),
+                    ],
+                    onChanged: (v) => setDlg(() => semesterId = v),
+                  ),
+                ],
               ],
             ),
           ),
@@ -679,6 +754,7 @@ class _SubjectsScreenState extends ConsumerState<SubjectsScreen> {
                   ? null
                   : profCtrl.text.trim(),
               colorHex: colorHex,
+              semesterId: semesterId,
               materials: materials,
               updatedAt: DateTime.now().toUtc(),
               version: (existing?.version ?? 0) + 1,
@@ -735,6 +811,71 @@ class _SubjectsScreenState extends ConsumerState<SubjectsScreen> {
                                 message: 'Remove "${s.code} · ${s.title}"?',
                               );
                               if (ok) {
+                                final now = DateTime.now().toUtc();
+                                for (final t in ref.read(tasksProvider)) {
+                                  if (t.subjectId == s.id) {
+                                    await ref
+                                        .read(tasksProvider.notifier)
+                                        .upsert(
+                                          t.copyWith(
+                                            clearSubjectId: true,
+                                            updatedAt: now,
+                                            version: t.version + 1,
+                                          ),
+                                        );
+                                  }
+                                }
+                                for (final sc in ref.read(schedulesProvider)) {
+                                  if (sc.subjectId == s.id) {
+                                    await ref
+                                        .read(schedulesProvider.notifier)
+                                        .upsert(
+                                          ScheduleEntryModel(
+                                            id: sc.id,
+                                            title: sc.title,
+                                            subjectId: null,
+                                            dayOfWeek: sc.dayOfWeek,
+                                            startMinutes: sc.startMinutes,
+                                            endMinutes: sc.endMinutes,
+                                            room: sc.room,
+                                            kind: sc.kind,
+                                            specificDate: sc.specificDate,
+                                            updatedAt: now,
+                                          ),
+                                        );
+                                  }
+                                }
+                                for (final n in ref.read(quickNotesProvider)) {
+                                  if (n.subjectId == s.id) {
+                                    await ref
+                                        .read(quickNotesProvider.notifier)
+                                        .upsert(
+                                          QuickNoteModel(
+                                            id: n.id,
+                                            title: n.title,
+                                            content: n.content,
+                                            subjectId: null,
+                                            tags: n.tags,
+                                            updatedAt: now,
+                                          ),
+                                        );
+                                  }
+                                }
+                                for (final g in ref.read(gradesProvider)) {
+                                  if (g.subjectId == s.id) {
+                                    await ref
+                                        .read(gradesProvider.notifier)
+                                        .upsert(
+                                          GradeComponentModel(
+                                            id: g.id,
+                                            subjectId: 'default',
+                                            name: g.name,
+                                            weightPercent: g.weightPercent,
+                                            scorePercent: g.scorePercent,
+                                          ),
+                                        );
+                                  }
+                                }
                                 await ref
                                     .read(subjectsProvider.notifier)
                                     .remove(s.id);
@@ -920,20 +1061,44 @@ class SemestersScreen extends ConsumerWidget {
                       children: [
                         Switch(
                           value: !sem.isArchived,
-                          onChanged: (active) => ref
-                              .read(semestersProvider.notifier)
-                              .upsert(
-                                SemesterModel(
-                                  id: sem.id,
-                                  name: sem.name,
-                                  startDate: sem.startDate,
-                                  endDate: sem.endDate,
-                                  isActive: active,
-                                  isArchived: !active,
-                                  updatedAt: DateTime.now().toUtc(),
-                                  version: sem.version + 1,
-                                ),
-                              ),
+                          onChanged: (active) async {
+                            final now = DateTime.now().toUtc();
+                            if (active) {
+                              for (final other in semesters) {
+                                if (other.id != sem.id &&
+                                    (other.isActive || !other.isArchived)) {
+                                  await ref
+                                      .read(semestersProvider.notifier)
+                                      .upsert(
+                                        SemesterModel(
+                                          id: other.id,
+                                          name: other.name,
+                                          startDate: other.startDate,
+                                          endDate: other.endDate,
+                                          isActive: false,
+                                          isArchived: true,
+                                          updatedAt: now,
+                                          version: other.version + 1,
+                                        ),
+                                      );
+                                }
+                              }
+                            }
+                            await ref
+                                .read(semestersProvider.notifier)
+                                .upsert(
+                                  SemesterModel(
+                                    id: sem.id,
+                                    name: sem.name,
+                                    startDate: sem.startDate,
+                                    endDate: sem.endDate,
+                                    isActive: active,
+                                    isArchived: !active,
+                                    updatedAt: now,
+                                    version: sem.version + 1,
+                                  ),
+                                );
+                          },
                         ),
                         IconButton(
                           tooltip: 'Delete term',
@@ -976,11 +1141,20 @@ class _QuickNotesScreenState extends ConsumerState<QuickNotesScreen> {
     final noteId = existing?.id ?? _uuid.v4();
     final titleCtrl = TextEditingController(text: existing?.title ?? '');
     final bodyCtrl = TextEditingController(text: existing?.content ?? '');
+    bool savedOnce = existing != null;
+    Timer? debounce;
 
     Future<void> autosave() async {
       final t = titleCtrl.text.trim();
       final b = bodyCtrl.text.trim();
-      if (t.isEmpty && b.isEmpty) return;
+      if (t.isEmpty && b.isEmpty) {
+        if (savedOnce) {
+          savedOnce = false;
+          await ref.read(quickNotesProvider.notifier).remove(noteId);
+        }
+        return;
+      }
+      savedOnce = true;
       await ref
           .read(quickNotesProvider.notifier)
           .upsert(
@@ -988,9 +1162,18 @@ class _QuickNotesScreenState extends ConsumerState<QuickNotesScreen> {
               id: noteId,
               title: t.isEmpty ? 'Untitled Note' : t,
               content: b,
+              subjectId: existing?.subjectId,
+              tags: existing?.tags ?? const [],
               updatedAt: DateTime.now().toUtc(),
             ),
           );
+    }
+
+    void scheduleAutosave() {
+      debounce?.cancel();
+      debounce = Timer(const Duration(milliseconds: 300), () {
+        autosave();
+      });
     }
 
     await showModalBottomSheet<void>(
@@ -1025,7 +1208,7 @@ class _QuickNotesScreenState extends ConsumerState<QuickNotesScreen> {
                     hintText: 'Lecture or reminder title',
                     prefixIcon: Icon(Icons.title_rounded),
                   ),
-                  onChanged: (_) => autosave(),
+                  onChanged: (_) => scheduleAutosave(),
                 ),
               ),
               const SizedBox(height: 10),
@@ -1040,7 +1223,7 @@ class _QuickNotesScreenState extends ConsumerState<QuickNotesScreen> {
                   ),
                   onChanged: (_) {
                     setSheetState(() {});
-                    autosave();
+                    scheduleAutosave();
                   },
                 ),
               ),
@@ -1050,8 +1233,12 @@ class _QuickNotesScreenState extends ConsumerState<QuickNotesScreen> {
                 children: [
                   if (bodyCtrl.text.trim().isNotEmpty)
                     TextButton.icon(
-                      onPressed: () {
+                      onPressed: () async {
+                        debounce?.cancel();
+                        await autosave();
+                        if (!ctx.mounted) return;
                         Navigator.of(ctx).pop();
+                        if (!mounted) return;
                         context.push(
                           '/academic/reviewer',
                           extra: {
@@ -1069,6 +1256,7 @@ class _QuickNotesScreenState extends ConsumerState<QuickNotesScreen> {
                   FilledButton.icon(
                     icon: const Icon(Icons.check_rounded),
                     onPressed: () async {
+                      debounce?.cancel();
                       await autosave();
                       if (ctx.mounted) Navigator.of(ctx).pop();
                     },
@@ -1081,6 +1269,12 @@ class _QuickNotesScreenState extends ConsumerState<QuickNotesScreen> {
         ),
       ),
     );
+    if (debounce?.isActive ?? false) {
+      debounce?.cancel();
+      await autosave();
+    } else {
+      debounce?.cancel();
+    }
   }
 
   @override
